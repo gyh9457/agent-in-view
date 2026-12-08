@@ -127,3 +127,9 @@ src/
   - Commit 遵循 Conventional Commits：`<type>: <英文祈使句 subject>`（结尾不加句号，不加 `Co-Authored-By` 尾注）。
   - 严禁提交 `.env*`、密钥或 `data/*.db*` 本地数据库文件。
   - 执行 `git commit` 或 `git push` 前必须先征得用户同意。
+
+## Agent skills
+
+- Issue 跟踪使用 `gyh9457/agent-in-view` 的 GitHub Issues。读写 spec、票据或依赖前，参见 `docs/agents/issue-tracker.md`。
+- 应用或变更分诊标签前，参见 `docs/agents/triage-labels.md`。
+- 本仓库采用单一领域上下文。查阅术语或架构决策时，参见 `docs/agents/domain.md`。
