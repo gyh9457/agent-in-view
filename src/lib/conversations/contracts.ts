@@ -1,0 +1,98 @@
+import { z } from "zod";
+import type { UIMessage, UIMessageChunk } from "ai";
+
+export const messageText = z.string().trim().min(1).max(32_000);
+export const createConversation = z.strictObject({ firstMessage: messageText });
+export const renameConversation = z.strictObject({ title: z.string().trim().min(1).max(120) });
+const messageId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+export const sendMessage = z.strictObject({ text: messageText, messageId: messageId.optional() });
+export const stopRunInput = z.strictObject({ runId: z.uuid() });
+export const runCursor = z.strictObject({
+  runId: z.uuid(),
+  afterSeq: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()),
+});
+
+const artifactTitle = z.string().trim().min(1).max(160);
+const artifactContent = z.string().max(200_000);
+export const createArtifactInput = z.strictObject({
+  title: artifactTitle, kind: z.enum(["markdown", "code"]), content: artifactContent,
+  language: z.string().trim().min(1).max(40).optional(),
+});
+export const saveArtifactInput = z.strictObject({
+  title: artifactTitle, content: artifactContent, expectedVersion: z.number().int().positive(),
+});
+export const updateArtifactInput = saveArtifactInput.extend({ artifactId: z.uuid() });
+
+export type ArtifactKind = "markdown" | "code";
+export type ArtifactSummary = {
+  id: string; conversationId: string; kind: ArtifactKind; language: string | null;
+  title: string; version: number; contentHash: string;
+};
+export type ArtifactVersion = {
+  artifactId: string; version: number; title: string; content: string; contentHash: string; createdAt: string;
+};
+export type ArtifactDetail = {
+  id: string; kind: ArtifactKind; language: string | null; currentVersion: number; versions: ArtifactVersion[];
+};
+
+export const deleteLibraryItemInput = z.strictObject({ libraryItemId: z.uuid() });
+export const publishArtifactInput = z.strictObject({ artifactId: z.uuid() });
+export const libraryQuery = z.strictObject({ query: z.string().trim().max(200).optional() });
+export const searchLibraryInput = z.strictObject({ query: z.string().trim().min(1).max(200) });
+const approvalChoice = {
+  decision: z.enum(["approve", "reject"]),
+  idempotencyKey: z.string().min(1).max(128),
+};
+export const approvalDecision = z.union([
+  z.strictObject({ ...approvalChoice, version: z.number().int().positive(), contentHash: z.string().regex(/^[a-f0-9]{64}$/) }),
+  z.strictObject({ ...approvalChoice, version: z.undefined().optional(), contentHash: z.undefined().optional() }),
+]);
+export type DecisionInput = z.infer<typeof approvalDecision>;
+export function approvalFingerprint(decision: "approve" | "reject", version?: number, contentHash?: string) {
+  return JSON.stringify([decision, version, contentHash]);
+}
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "cancelled";
+export type ApprovalKind = "publish_artifact" | "tool_action";
+export type Approval = {
+  id: string; conversationId: string; runId: string; kind: ApprovalKind; status: ApprovalStatus;
+  artifactId: string | null; targetVersion: number | null; libraryItemId: string | null;
+  libraryItemTitle: string | null; toolCallId: string | null; createdAt: string; decidedAt: string | null;
+};
+export type ApprovalResult = { status: "approved" | "rejected"; libraryItemId: string | null };
+export type LibraryItem = {
+  id: string; approvalId: string; sourceConversationId: string | null; kind: ArtifactKind;
+  language: string | null; version: number; contentHash: string; title: string; content: string; createdAt: string;
+};
+
+export type Conversation = {
+  id: string;
+  title: string;
+  activeRunId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type RunStatus = "running" | "awaiting_approval" | "completed" | "stopped" | "failed";
+export type Run = {
+  id: string;
+  conversationId: string;
+  status: RunStatus;
+  lastSeq: number;
+  error: string | null;
+  createdAt: string;
+  retry: boolean;
+};
+
+export type RunEvent = { runId: string; seq: number; chunk: UIMessageChunk };
+
+export type ConversationSnapshot = {
+  conversation: Conversation;
+  messages: UIMessage[];
+  activeRun: Run | null;
+  lastRun: Run | null;
+  lastSeq: number;
+  prefix: RunEvent[];
+  artifacts: ArtifactSummary[];
+  approvals: Approval[];
+};
