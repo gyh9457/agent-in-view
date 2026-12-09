@@ -1,0 +1,57 @@
+"use client";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
+import { Button } from "@/components/ui/button";
+import { approvalFingerprint, type Approval, type ApprovalResult, type ArtifactVersion } from "@/lib/conversations/contracts";
+import { api, artifactKey, conversationKey, libraryKey } from "./api";
+
+export function ApprovalActions({ approval, reviewed, disabled }: {
+  approval: Approval; reviewed?: ArtifactVersion; disabled?: boolean;
+}) {
+  const client = useQueryClient();
+  const keys = useRef(new Map<string, string>());
+  const mutation = useMutation({
+    mutationFn: (decision: "approve" | "reject") => {
+      const version = reviewed?.version;
+      const contentHash = reviewed?.contentHash;
+      const fingerprint = approvalFingerprint(decision, version, contentHash);
+      const idempotencyKey = keys.current.get(fingerprint) ?? crypto.randomUUID();
+      keys.current.set(fingerprint, idempotencyKey);
+      return api<ApprovalResult>(
+        "/api/conversations/" + approval.conversationId + "/approvals/" + approval.id,
+        "POST", { decision, version, contentHash, idempotencyKey },
+      );
+    },
+    onSettled: async () => {
+      const tasks = [
+        client.invalidateQueries({ queryKey: conversationKey(approval.conversationId) }),
+        client.invalidateQueries({ queryKey: libraryKey }),
+      ];
+      if (approval.artifactId) tasks.push(client.invalidateQueries({
+        queryKey: artifactKey(approval.conversationId, approval.artifactId),
+      }));
+      await Promise.all(tasks);
+    },
+  });
+  const publish = approval.kind === "publish_artifact";
+  if (approval.status !== "pending") return <ApprovalStatusLine approval={approval} />;
+  return <div className="approval-actions">
+    <div className="approval-buttons">
+      <Button disabled={disabled || mutation.isPending} onClick={() => mutation.mutate("reject")}>拒绝</Button>
+      <Button variant="primary" disabled={disabled || mutation.isPending} onClick={() => mutation.mutate("approve")}>
+        {publish ? "确认发布" : "允许"}
+      </Button>
+    </div>
+    {mutation.isError && <p role="alert">{mutation.error.message}</p>}
+  </div>;
+}
+
+export function ApprovalStatusLine({ approval }: { approval: Approval }) {
+  const status = approval.status === "pending" ? "待审批" : approval.status === "rejected" ? "已拒绝" : approval.status === "cancelled" ? "已取消" : "已批准";
+  return <p className="approval-status" data-status={approval.status}>
+    {status}
+    {approval.targetVersion !== null && " · v" + approval.targetVersion}
+    {approval.decidedAt && <time dateTime={approval.decidedAt}> · {new Date(approval.decidedAt).toLocaleString("zh-CN")}</time>}
+  </p>;
+}

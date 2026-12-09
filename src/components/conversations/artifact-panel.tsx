@@ -1,0 +1,163 @@
+"use client";
+
+import { Dialog } from "@base-ui/react/dialog";
+import { Select } from "@base-ui/react/select";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { diffLines } from "diff";
+import { ChevronDown, FileText, X } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { Approval, ArtifactDetail, ArtifactSummary, ArtifactVersion } from "@/lib/conversations/contracts";
+import { Button } from "@/components/ui/button";
+import { api, ApiError, artifactKey, conversationKey } from "./api";
+import { ApprovalActions, ApprovalStatusLine } from "./approval-actions";
+import { useWorkbench } from "./ui-state";
+
+type ArtifactPanelProps = {
+  conversationId: string;
+  artifacts: ArtifactSummary[];
+  approvals: Approval[];
+  preferredArtifactId?: string;
+};
+
+export function ArtifactDrawer({ open, ...props }: ArtifactPanelProps & { open: boolean }) {
+  const setPanel = useWorkbench((state) => state.setPanel);
+  return <Dialog.Root open={open} onOpenChange={(next) => setPanel(props.conversationId, { open: next })}>
+    <Dialog.Portal>
+      <Dialog.Backdrop className="modal-backdrop" />
+      <Dialog.Popup className="artifact-drawer">
+        <Dialog.Title className="sr-only">产物面板</Dialog.Title>
+        <ArtifactPanel {...props} />
+      </Dialog.Popup>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+export function ArtifactPanel({ conversationId, artifacts, approvals, preferredArtifactId }: ArtifactPanelProps) {
+  const panel = useWorkbench((state) => state.panels[conversationId]);
+  const setPanel = useWorkbench((state) => state.setPanel);
+  const artifactId = panel?.artifactId ?? preferredArtifactId ?? artifacts[0]?.id;
+  return <aside className="artifact-panel" aria-label="产物面板">
+    <header>
+      <FileText size={17} />
+      <h2>产物</h2>
+      <Button variant="ghost" aria-label="收起产物面板" onClick={() => setPanel(conversationId, { open: false })}><X size={17} /></Button>
+    </header>
+    {artifacts.length > 0 && <div className="artifact-controls"><Picker
+      label="选择产物"
+      value={artifactId ?? null}
+      items={artifacts.map(({ id, title }) => ({ value: id, label: title }))}
+      onChange={(id) => setPanel(conversationId, { artifactId: id, version: undefined, diff: false, diffBase: undefined })}
+    /></div>}
+    {artifactId && <ArtifactEditor key={artifactId} conversationId={conversationId} artifactId={artifactId}
+      approvals={approvals.filter((approval) => approval.kind === "publish_artifact" && approval.artifactId === artifactId)} />}
+  </aside>;
+}
+
+function ArtifactEditor({ conversationId, artifactId, approvals }: { conversationId: string; artifactId: string; approvals: Approval[] }) {
+  const client = useQueryClient();
+  const panel = useWorkbench((state) => state.panels[conversationId]);
+  const setPanel = useWorkbench((state) => state.setPanel);
+  const draft = useWorkbench((state) => state.drafts[artifactId]);
+  const setDraft = useWorkbench((state) => state.setDraft);
+  const path = "/api/conversations/" + conversationId + "/artifacts/" + artifactId;
+  const artifact = useQuery({ queryKey: artifactKey(conversationId, artifactId), queryFn: () => api<ArtifactDetail>(path) });
+  const save = useMutation({
+    mutationFn: () => api<ArtifactVersion>(path, "PATCH", draft && {
+      title: draft.title, content: draft.content, expectedVersion: draft.baseVersion,
+    }),
+    onSuccess: async () => {
+      setDraft(artifactId);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: artifactKey(conversationId, artifactId) }),
+        client.invalidateQueries({ queryKey: conversationKey(conversationId) }),
+      ]);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        void client.invalidateQueries({ queryKey: artifactKey(conversationId, artifactId) });
+      }
+    },
+  });
+  if (!artifact.data) return <p className="artifact-content" role={artifact.isError ? "alert" : "status"}>{artifact.error?.message ?? "正在加载产物…"}</p>;
+  const { versions, currentVersion, kind, language } = artifact.data;
+  const latest = versions[0];
+  const visible = versions.find((version) => version.version === panel?.version) ?? latest;
+  const compareCandidates = versions.filter((version) => version.version !== visible.version);
+  const defaultBase = compareCandidates.find((version) => version.version < visible.version) ?? compareCandidates[0];
+  const diffBase = compareCandidates.find((version) => version.version === panel?.diffBase) ?? defaultBase;
+  const editing = visible.version === currentVersion && !panel?.diff;
+  const pending = approvals.find((approval) => approval.status === "pending");
+  const stale = draft && draft.baseVersion !== currentVersion;
+  const title = editing ? draft?.title ?? visible.title : visible.title;
+  const content = editing ? draft?.content ?? visible.content : visible.content;
+  return <>
+    <div className="artifact-controls">
+      <Picker label="版本" value={String(visible.version)} items={versions.map((version) => ({
+        value: String(version.version), label: "v" + version.version + (version.version === currentVersion ? " · 最新" : ""),
+      }))} onChange={(version) => setPanel(conversationId, { version: Number(version) === currentVersion ? undefined : Number(version), diffBase: undefined })} />
+      <Button aria-pressed={Boolean(panel?.diff)} disabled={versions.length < 2}
+        onClick={() => setPanel(conversationId, { diff: !panel?.diff, diffBase: undefined })}>行级对比</Button>
+      {panel?.diff && diffBase && <Picker label="对比基准版本" value={String(diffBase.version)} items={compareCandidates.map((version) => ({
+        value: String(version.version), label: "对比 v" + version.version,
+      }))} onChange={(version) => setPanel(conversationId, { diffBase: Number(version) })} />}
+    </div>
+    <div className="artifact-content">
+      {panel?.diff && diffBase
+        ? <LineDiff visible={visible} base={diffBase} />
+        : <>
+          {editing ? <input aria-label="产物标题" maxLength={160} value={title} onChange={(event) => setDraft(artifactId, {
+            title: event.target.value, content, baseVersion: draft?.baseVersion ?? currentVersion,
+          })} /> : <h3>{title}</h3>}
+          {editing && <textarea className={kind === "code" ? "code-editor" : undefined} spellCheck={kind !== "code"}
+            aria-label="产物内容" value={content} maxLength={200_000} onChange={(event) => setDraft(artifactId, {
+              title, content: event.target.value, baseVersion: draft?.baseVersion ?? currentVersion,
+            })} />}
+          <div className="artifact-preview" aria-label="产物预览">
+            {kind === "markdown" ? <div className="markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown></div>
+              : <pre><code data-language={language ?? undefined}>{content}</code></pre>}
+          </div>
+        </>}
+      {stale && <div className="artifact-conflict">
+        <p role="alert">产物已有更新。草稿仍在，可以查看新版并重新确认保存。</p>
+        <Button onClick={() => { setDraft(artifactId); save.reset(); }}>载入最新版本并放弃草稿</Button>
+        <Button onClick={() => { setDraft(artifactId, { ...draft, baseVersion: currentVersion }); save.reset(); }}>保留草稿并基于最新版编辑</Button>
+      </div>}
+      {save.error && <p role="alert">{save.error.message}</p>}
+    </div>
+    {pending && <section className="publish-review" aria-label="产物发布审批">
+      <h3>发布审批 · v{pending.targetVersion}</h3>
+      {(!editing || draft) && <p>请先查看最新版本并保存编辑，再完成审批。</p>}
+      <ApprovalActions key={pending.id} approval={pending} reviewed={latest}
+        disabled={!editing || Boolean(draft) || pending.targetVersion !== latest.version} />
+    </section>}
+    {!pending && approvals[0] && <div className="publish-review"><ApprovalStatusLine approval={approvals[0]} /></div>}
+    {editing && <footer><Button variant="primary" disabled={!draft || !title.trim() || !!stale || save.isPending} onClick={() => save.mutate()}>保存新版本</Button></footer>}
+  </>;
+}
+
+function LineDiff({ visible, base }: { visible: ArtifactVersion; base: ArtifactVersion }) {
+  const earlier = visible.version > base.version ? base : visible;
+  const later = visible.version > base.version ? visible : base;
+  return <section aria-label="行级差异">
+    <p>v{earlier.version} → v{later.version}</p>
+    <pre className="line-diff">{diffLines(earlier.title + "\n" + earlier.content, later.title + "\n" + later.content).map((part, index) => (
+      <span key={index} data-change={part.added ? "added" : part.removed ? "removed" : "same"}>
+        {part.value.split(/\n(?!$)/).map((line) => (part.added ? "+ " : part.removed ? "− " : "  ") + line).join("\n")}
+      </span>
+    ))}</pre>
+  </section>;
+}
+
+function Picker({ label, value, items, onChange }: {
+  label: string; value: string | null; items: { value: string; label: string }[]; onChange: (value: string) => void;
+}) {
+  return <Select.Root items={items} value={value} onValueChange={(next) => { if (next) onChange(next); }}>
+    <Select.Trigger className="button" aria-label={label}><Select.Value /><Select.Icon><ChevronDown size={15} /></Select.Icon></Select.Trigger>
+    <Select.Portal><Select.Positioner className="select-positioner" sideOffset={4}>
+      <Select.Popup className="select-popup">
+        {items.map((item) => <Select.Item className="select-item" key={item.value} value={item.value}><Select.ItemText>{item.label}</Select.ItemText></Select.Item>)}
+      </Select.Popup>
+    </Select.Positioner></Select.Portal>
+  </Select.Root>;
+}

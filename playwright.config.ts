@@ -14,6 +14,8 @@ export default defineConfig({
     timeout: 90_000,
     env: {
       OPENAI_API_KEY: "",
+      AGENT_IN_VIEW_E2E: "1",
+      AGENT_IN_VIEW_TEST_MODEL: "1",
       AGENT_IN_VIEW_DB: `test-results/playwright-${randomUUID()}.db`,
       NEXT_TELEMETRY_DISABLED: "1",
     },

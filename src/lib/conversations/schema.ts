@@ -1,0 +1,89 @@
+import type { UIMessage, UIMessageChunk } from "ai";
+import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, RunStatus } from "./contracts";
+
+export const conversations = sqliteTable("conversations", {
+  id: text().primaryKey(),
+  title: text().notNull(),
+  activeRunId: text("active_run_id"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const messages = sqliteTable("messages", {
+  position: integer().primaryKey({ autoIncrement: true }),
+  id: text().notNull().unique(),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  message: text({ mode: "json" }).$type<UIMessage>().notNull(),
+}, (table) => [index("messages_conversation_position").on(table.conversationId, table.position)]);
+
+export const runs = sqliteTable("runs", {
+  id: text().primaryKey(),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  status: text().$type<RunStatus>().notNull(),
+  lastSeq: integer("last_seq").notNull().default(0),
+  error: text(),
+  retry: integer({ mode: "boolean" }).notNull().default(false),
+  createdAt: text("created_at").notNull(),
+}, (table) => [index("runs_conversation").on(table.conversationId)]);
+
+export const runEvents = sqliteTable("run_events", {
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  seq: integer().notNull(),
+  chunk: text({ mode: "json" }).$type<UIMessageChunk>().notNull(),
+}, (table) => [primaryKey({ columns: [table.runId, table.seq] })]);
+
+export const artifacts = sqliteTable("artifacts", {
+  id: text().primaryKey(),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  kind: text().$type<ArtifactKind>().notNull(),
+  language: text(),
+  currentVersion: integer("current_version").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [index("artifacts_conversation").on(table.conversationId)]);
+
+export const artifactVersions = sqliteTable("artifact_versions", {
+  artifactId: text("artifact_id").notNull().references(() => artifacts.id, { onDelete: "cascade" }),
+  version: integer().notNull(),
+  title: text().notNull(),
+  content: text().notNull(),
+  contentHash: text("content_hash").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [primaryKey({ columns: [table.artifactId, table.version] })]);
+
+export const approvals = sqliteTable("approvals", {
+  id: text().primaryKey(),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  kind: text().$type<ApprovalKind>().notNull(),
+  status: text().$type<ApprovalStatus>().notNull(),
+  artifactId: text("artifact_id").references(() => artifacts.id, { onDelete: "cascade" }),
+  targetVersion: integer("target_version"),
+  libraryItemId: text("library_item_id"),
+  libraryItemTitle: text("library_item_title"),
+  toolCallId: text("tool_call_id"),
+  createdAt: text("created_at").notNull(),
+  decidedAt: text("decided_at"),
+}, (table) => [index("approvals_conversation").on(table.conversationId)]);
+
+export const libraryItems = sqliteTable("library_items", {
+  id: text().primaryKey(),
+  approvalId: text("approval_id").notNull().unique(),
+  sourceConversationId: text("source_conversation_id").references(() => conversations.id, { onDelete: "set null" }),
+  kind: text().$type<ArtifactKind>().notNull(),
+  language: text(),
+  version: integer().notNull(),
+  contentHash: text("content_hash").notNull(),
+  title: text().notNull(),
+  content: text().notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const approvalReceipts = sqliteTable("approval_receipts", {
+  approvalId: text("approval_id").notNull().references(() => approvals.id, { onDelete: "cascade" }),
+  key: text().notNull(),
+  fingerprint: text().notNull(),
+  result: text({ mode: "json" }).$type<ApprovalResult>().notNull(),
+}, (table) => [primaryKey({ columns: [table.approvalId, table.key] })]);

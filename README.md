@@ -1,40 +1,30 @@
 # Agent in View
 
-*A frontend reference for agents you can follow, steer, and resume.*
-
-Agent in View 是本地优先的 Agent 前端参考应用。v0.1 用反馈周报演示一条完整流程：跟随流式进度、查阅原始反馈、编辑并比较草稿、审批入库，以及在任务中断后恢复。
+本地优先的多会话 Agent 工作台，也是一个可追踪、可审批、可恢复的 Agent 前端参考项目。每个会话有独立的消息和执行轮次，一份会话可以管理多份 Markdown 或代码产物。
 
 ## 本地运行
 
-使用 Node.js 24 和 pnpm 11。项目使用原生 SQLite 依赖，如果安装时需要从源码编译，请安装本地 C/C++ 编译工具。
+需要 Node.js 24 和 pnpm。安装依赖后，在服务端环境配置 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL`，然后启动开发服务。模型端点须支持 OpenAI 兼容的 Chat Completions 和工具调用。
 
 ```sh
 pnpm install
 pnpm dev
 ```
 
-打开开发服务器打印的地址。Replay 无需模型 API Key，四个场景都由服务端执行并写入 SQLite。数据库默认位于 `data/agent-in-view.db`，可通过 `AGENT_IN_VIEW_DB` 指定其他路径。
+打开开发服务器显示的地址。进入首页即可发送首条消息。服务端没有配置模型时，页面会显示配置提示，已有会话和资料库仍可查看。
 
-| Replay 场景 | 操作与结果 |
-| --- | --- |
-| 审批入库 | 生成周报后，可打开引用、编辑草稿、与初稿对比。刷新后可继续审批，确认后资料库只保存一份。 |
-| 拒绝审批 | 用户选择拒绝后任务结束，原任务仍可查看草稿和来源，资料库无新增。 |
-| 工具失败 | 草稿生成步骤首次失败。检索与归类成果保留，点「重试」可从失败步骤继续。 |
-| 断网续接 | 首条流连接提前结束。工作台读取任务快照并续接原 Run。 |
+SQLite 默认位于 `data/agent-in-view.db`，可用 `AGENT_IN_VIEW_DB` 指定其他路径。**从反馈整理版本升级时，请先备份需要保留的旧数据库。** 工作台首次打开旧数据库时，会移除反馈任务、草稿和旧资料库表。旧业务数据不会转换为通用会话。
 
-## Live 模式
+## 工作台
 
-在本地服务端环境中设置以下变量后重启开发服务，首页会显示可用的 Live 入口。
+- `/` 打开空白工作台，发送消息后进入 `/c/[conversationId]`。可从侧边栏切换、重命名或删除会话，并看到后台执行的会话。
+- 点击 Agent 的产物卡片，在右侧查看、编辑并另存为新版本。可比较历史版本和初始版本。收起面板后未保存的编辑仍保留在当前浏览器页面。
+- 发布产物时，在右侧核对指定版本后审批。发布审批期间可以继续对话和保存编辑。资料库删除在对话中内联审批，并暂停发起它的轮次。
+- `/library` 可检索已发布的条目并回到来源会话。Agent 也能用只读工具检索并引用条目。删除来源会话会保留已发布条目。
 
-```dotenv
-OPENAI_API_KEY=<你的模型密钥>
-OPENAI_BASE_URL=<OpenAI 兼容 Chat Completions 的 API 基地址>
-OPENAI_MODEL=<模型或推理接入点标识>
-```
+## 实现与校验
 
-Live 与 Replay 使用同一份固定反馈集和报告周期。模型生成带引用的草稿，入库由用户的审批请求触发。配置了 Ark 时，可以在 Live 创建任务、检查引用并确认入库，完成一次手动冒烟检查。
-
-## 验证
+服务端使用统一的 AI SDK 多步引擎和 SQLite。前端由 `useChat` 管理流式消息，TanStack Query 管理服务端缓存，Zustand 管理跨面板的界面状态。详见[会话、审批和流恢复](docs/conversation-lifecycle.md)。
 
 ```sh
 pnpm typecheck
@@ -44,6 +34,4 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-HTTP 和 TaskStore 测试使用临时 SQLite 数据库，覆盖版本冲突、审批幂等、步骤检查点、续流与进程重启恢复。Live 集成测试使用本地兼容模型端点。Playwright 使用独立的 SQLite 数据库并在零 Key 条件下运行四个 Replay 场景。
-
-实现边界和恢复细节见 [任务状态、恢复与审批](docs/task-lifecycle.md)。
+自动化测试用隔离 SQLite 与确定性模型，无需外部 API Key。应用采用单进程本地部署。浏览器断线或切换会话时轮次继续运行。服务进程退出后会保留已落盘结果，重新打开会话时可以显式重试。

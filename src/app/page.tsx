@@ -1,8 +1,9 @@
-import { liveAvailable } from "@/lib/agent/live-runner";
-import { ScenarioPicker } from "@/components/workbench/scenario-picker";
+import { Workbench } from "@/components/conversations/workbench";
+
+import { hasModelConfiguration, modelConfigurationHint } from "@/lib/conversations/model";
 
 export const dynamic = "force-dynamic";
 
 export default function Home() {
-  return <ScenarioPicker liveAvailable={liveAvailable()} />;
+  return <Workbench configurationHint={hasModelConfiguration() ? undefined : modelConfigurationHint} />;
 }
