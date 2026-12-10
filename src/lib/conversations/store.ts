@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { UIMessage, UIMessageChunk } from "ai";
-import type { Run, RunStatus } from "./contracts";
+import type { BranchInput, Run, RunStatus } from "./contracts";
 import { createApprovalStore } from "./approval-store";
 import { createArtifactStore } from "./artifact-store";
 import { RequestError } from "./http";
 import { approvals, conversations, messages, runs, runEvents } from "./schema";
+
+function conversationTitle(text: string) {
+  return Array.from(text).slice(0, 30).join("");
+}
 
 export function createStore(sqlite: Database.Database) {
   const db = drizzle(sqlite);
@@ -17,6 +21,26 @@ export function createStore(sqlite: Database.Database) {
     const conversation = db.select().from(conversations).where(eq(conversations.id, id)).get();
     if (!conversation) throw new RequestError(404, "找不到此会话。");
     return conversation;
+  }
+
+  function readBranchSource(parentId: string, input: BranchInput) {
+    const parent = getConversation(parentId);
+    const source = db.select().from(messages).where(and(
+      eq(messages.conversationId, parentId), eq(messages.id, input.sourceMessageId),
+    )).get();
+    if (!source) throw new RequestError(404, "找不到此消息。");
+    const expectedRole = input.kind === "edit" ? "user" : "assistant";
+    if (source.message.role !== expectedRole) {
+      throw new RequestError(400, input.kind === "edit" ? "只能编辑用户消息。" : "只能重新生成助手消息。");
+    }
+
+    const history = db.select({ value: messages.message }).from(messages).where(and(
+      eq(messages.conversationId, parentId), lt(messages.position, source.position),
+    )).orderBy(asc(messages.position)).all().map(({ value }) => value);
+    const lastUser = input.kind === "regenerate" ? history.findLastIndex(({ role }) => role === "user") : -1;
+    if (input.kind === "regenerate" && lastUser === -1) throw new RequestError(400, "此回复之前没有用户消息。");
+    const prefix = input.kind === "regenerate" ? history.slice(0, lastUser + 1) : history;
+    return { parent, source, prefix };
   }
 
   function getRun(id: string) {
@@ -52,7 +76,7 @@ export function createStore(sqlite: Database.Database) {
       .orderBy(asc(runEvents.seq)).all();
   }
 
-  const artifactStore = createArtifactStore(db);
+  const { inheritArtifacts, ...artifactStore } = createArtifactStore(db);
   const approvalStore = createApprovalStore(db);
   return {
     ...approvalStore,
@@ -65,9 +89,33 @@ export function createStore(sqlite: Database.Database) {
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: Array.from(firstMessage).slice(0, 30).join(""), createdAt: now, updatedAt: now,
+          id, title: conversationTitle(firstMessage), createdAt: now, updatedAt: now,
         }).returning().get();
         addUserMessage(tx, id, firstMessage);
+        const run = startRun(tx, id);
+        return { conversation: { ...conversation, activeRunId: run.id }, run };
+      }, { behavior: "immediate" });
+    },
+    validateBranch(parentId: string, input: BranchInput) {
+      readBranchSource(parentId, input);
+    },
+    branch(parentId: string, input: BranchInput) {
+      return db.transaction((tx) => {
+        const { parent, source, prefix } = readBranchSource(parentId, input);
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        const conversation = tx.insert(conversations).values({
+          id, title: input.kind === "edit" ? conversationTitle(input.text) : parent.title,
+          createdAt: now, updatedAt: now,
+          parentConversationId: parentId, branchSourceMessageId: source.id, branchKind: input.kind,
+        }).returning().get();
+        for (const value of inheritArtifacts(tx, parentId, id, prefix)) {
+          const messageId = randomUUID();
+          tx.insert(messages).values({
+            id: messageId, conversationId: id, message: { ...value, id: messageId },
+          }).run();
+        }
+        if (input.kind === "edit") addUserMessage(tx, id, input.text);
         const run = startRun(tx, id);
         return { conversation: { ...conversation, activeRunId: run.id }, run };
       }, { behavior: "immediate" });
@@ -121,11 +169,26 @@ export function createStore(sqlite: Database.Database) {
         const conversation = getConversation(id);
         const lastRun = tx.select().from(runs).where(eq(runs.conversationId, id)).orderBy(desc(sql`rowid`)).get() ?? null;
         const activeRun = conversation.activeRunId && lastRun?.id === conversation.activeRunId ? lastRun : null;
-        const history = tx.select({ value: messages.message }).from(messages)
+        const history = tx.select({ value: messages.message, runId: runs.id }).from(messages)
+          .leftJoin(runs, and(eq(runs.id, messages.id), eq(runs.conversationId, messages.conversationId)))
           .where(eq(messages.conversationId, id)).orderBy(asc(messages.position)).all();
+        // Copied assistant messages have fresh IDs and no matching run in this branch.
+        const inheritedAssistantMessageIds = conversation.branchKind ? history
+          .filter(({ value, runId }) => value.role === "assistant" && runId === null)
+          .map(({ value }) => value.id) : [];
+        const parentConversation = conversation.parentConversationId
+          ? tx.select({ id: conversations.id, title: conversations.title }).from(conversations)
+            .where(eq(conversations.id, conversation.parentConversationId)).get() ?? null
+          : null;
+        const branches = tx.select({
+          id: conversations.id, title: conversations.title, branchSourceMessageId: conversations.branchSourceMessageId,
+          branchKind: conversations.branchKind, activeRunId: conversations.activeRunId, createdAt: conversations.createdAt,
+        }).from(conversations).where(eq(conversations.parentConversationId, id))
+          .orderBy(asc(conversations.createdAt), asc(conversations.id)).all();
         return {
-          conversation, activeRun, lastRun, lastSeq: lastRun?.lastSeq ?? 0,
+          conversation, parentConversation, branches, activeRun, lastRun, lastSeq: lastRun?.lastSeq ?? 0,
           messages: history.map(({ value }) => value),
+          inheritedAssistantMessageIds,
           artifacts: artifactStore.listArtifacts(id),
           approvals: approvalStore.listApprovals(id),
           prefix: activeRun ? events(activeRun.id, 0) : [],

@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { ArrowUp, Square } from "lucide-react";
+import { maxMessageLength } from "@/lib/conversations/contracts";
 import { Button } from "@/components/ui/button";
 
 export function Composer({ send, busy, stop }: { send: (text: string) => void; busy: boolean; stop?: () => void }) {
@@ -20,7 +21,7 @@ export function Composer({ send, busy, stop }: { send: (text: string) => void; b
       aria-label="输入消息"
       placeholder="你想一起做些什么？"
       value={value}
-      maxLength={32_000}
+      maxLength={maxMessageLength}
       onChange={(event) => setValue(event.target.value)}
       onCompositionStart={() => { composing.current = true; }}
       onCompositionEnd={() => { composing.current = false; }}

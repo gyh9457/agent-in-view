@@ -1,11 +1,18 @@
 import { z } from "zod";
 import type { UIMessage, UIMessageChunk } from "ai";
 
-export const messageText = z.string().trim().min(1).max(32_000);
+export const maxMessageLength = 32_000;
+export const messageText = z.string().trim().min(1).max(maxMessageLength);
 export const createConversation = z.strictObject({ firstMessage: messageText });
 export const renameConversation = z.strictObject({ title: z.string().trim().min(1).max(120) });
 const messageId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 export const sendMessage = z.strictObject({ text: messageText, messageId: messageId.optional() });
+export const createBranch = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("edit"), sourceMessageId: messageId, text: messageText }),
+  z.strictObject({ kind: z.literal("regenerate"), sourceMessageId: messageId }),
+]);
+export type BranchInput = z.infer<typeof createBranch>;
+export type BranchKind = BranchInput["kind"];
 export const stopRunInput = z.strictObject({ runId: z.uuid() });
 export const runCursor = z.strictObject({
   runId: z.uuid(),
@@ -69,6 +76,9 @@ export type Conversation = {
   id: string;
   title: string;
   activeRunId: string | null;
+  parentConversationId: string | null;
+  branchSourceMessageId: string | null;
+  branchKind: BranchKind | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -88,7 +98,10 @@ export type RunEvent = { runId: string; seq: number; chunk: UIMessageChunk };
 
 export type ConversationSnapshot = {
   conversation: Conversation;
+  parentConversation: Pick<Conversation, "id" | "title"> | null;
+  branches: Pick<Conversation, "id" | "title" | "branchSourceMessageId" | "branchKind" | "activeRunId" | "createdAt">[];
   messages: UIMessage[];
+  inheritedAssistantMessageIds: string[];
   activeRun: Run | null;
   lastRun: Run | null;
   lastSeq: number;

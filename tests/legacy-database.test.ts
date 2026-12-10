@@ -38,3 +38,43 @@ test("opens the legacy database with only the new workbench schema", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("migrates existing conversations and keeps their branches after parent deletion", () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-in-view-branch-migration-"));
+  const filename = join(directory, "legacy.db");
+  try {
+    const legacy = new Database(filename);
+    legacy.exec(`
+      CREATE TABLE conversations (
+        id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, active_run_id TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE messages (
+        position INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, message TEXT NOT NULL
+      );
+      INSERT INTO conversations VALUES ('parent', 'Old conversation', NULL, '2026-01-01', '2026-01-01');
+      INSERT INTO messages (id, conversation_id, message) VALUES (
+        'question', 'parent', '{"id":"question","role":"user","parts":[{"type":"text","text":"Old question"}]}'
+      );
+    `);
+    legacy.close();
+    const migrated = openConversationDatabase(filename);
+    try {
+      const store = createStore(migrated);
+      expect(store.list()[0]).toMatchObject({ id: "parent", parentConversationId: null });
+      expect(migrated.pragma("index_list('conversations')")).toContainEqual(expect.objectContaining({ name: "conversations_parent" }));
+      const { conversation } = store.branch("parent", { kind: "edit", sourceMessageId: "question", text: "New question" });
+      expect(store.recover(conversation.id).parentConversation).toEqual({ id: "parent", title: "Old conversation" });
+      store.remove("parent");
+      expect(store.recover(conversation.id)).toMatchObject({
+        conversation: { parentConversationId: null }, parentConversation: null,
+        messages: [{ role: "user", parts: [{ type: "text", text: "New question" }] }],
+      });
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

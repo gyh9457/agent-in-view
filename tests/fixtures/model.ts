@@ -18,7 +18,7 @@ export function createFakeModel() {
       const lastTool = last?.role === "tool" ? last.content[0] : null;
       const toolOutput = lastTool?.type === "tool-result" ? lastTool.output : null;
       const data = toolOutput?.type === "json" ? toolOutput.value : null;
-      const artifact = data as { artifactId?: string; version?: number; status?: string } | null;
+      const artifact = data as { artifactId?: string; version?: number; status?: string; currentVersion?: number } | null;
       const deletion = text.startsWith("delete item ");
       const searching = text.startsWith("search library ");
       const retryCase = text === "fail after artifact";
@@ -27,6 +27,10 @@ export function createFakeModel() {
 
       if (!lastTool && deletion) calls.push({ name: "deleteLibraryItem", input: { libraryItemId: text.slice(12) } });
       if (!lastTool && searching) calls.push({ name: "searchLibrary", input: { query: text.slice(15) } });
+      const slowArtifact = text === "slow artifact input";
+      if (!lastTool && slowArtifact) {
+        calls.push({ name: "createArtifact", input: { title: "慢速计划", kind: "markdown", content: "# 计划" } });
+      }
       if (!lastTool && text === "create artifacts") {
         calls.push(
           { name: "createArtifact", input: { title: "计划", kind: "markdown", content: "# 原始计划" } },
@@ -45,6 +49,23 @@ export function createFakeModel() {
           input: { artifactId: artifact.artifactId, title: "过期更新", content: "不能覆盖当前版本", expectedVersion: 99 },
         });
       }
+      if (!lastTool && text.startsWith("publish artifact ")) {
+        calls.push({ name: "publishArtifact", input: { artifactId: text.slice(17) } });
+      }
+      if (text === "update from v2") {
+        const priorUpdate = prompt.flatMap((message) => message.role === "tool" ? message.content : [])
+          .findLast((part) => part.type === "tool-result" && part.toolName === "updateArtifact");
+        const output = priorUpdate?.type === "tool-result" && priorUpdate.output.type === "json" ? priorUpdate.output.value : null;
+        const previous = output as { artifactId?: string } | null;
+        const expectedVersion = !lastTool ? 2 : artifact?.status === "version_conflict" ? artifact.currentVersion : undefined;
+        const artifactId = !lastTool ? previous?.artifactId : artifact?.artifactId;
+        if (artifactId && expectedVersion !== undefined) {
+          calls.push({
+            name: "updateArtifact",
+            input: { artifactId, title: "分支更新", content: "# 分支内容", expectedVersion },
+          });
+        }
+      }
       if (!lastTool && text.startsWith("update artifact ")) {
         calls.push({
           name: "updateArtifact",
@@ -56,11 +77,20 @@ export function createFakeModel() {
         stream: new ReadableStream({
           async start(controller) {
             if (calls.length) {
+              if (slowArtifact) {
+                controller.enqueue({ type: "text-start", id: "opening" });
+                controller.enqueue({ type: "text-delta", id: "opening", delta: "正在准备产物。" });
+                controller.enqueue({ type: "text-end", id: "opening" });
+                controller.enqueue({ type: "tool-input-start", id: "call-" + prompt.length + "-0", toolName: "createArtifact" });
+                controller.enqueue({ type: "tool-input-delta", id: "call-" + prompt.length + "-0", delta: '{"title":' });
+                await new Promise((resolve) => setTimeout(resolve, 4500));
+                controller.enqueue({ type: "tool-input-end", id: "call-" + prompt.length + "-0" });
+              }
               calls.forEach((call, index) => controller.enqueue({
                 type: "tool-call", toolCallId: "call-" + prompt.length + "-" + index, toolName: call.name, input: JSON.stringify(call.input),
               }));
               controller.enqueue({ ...finish, finishReason: { unified: "tool-calls", raw: "tool-calls" } });
-            } else if (text === "fail model request") {
+            } else if (text === "fail model request" || retryCase && artifact?.status === "version_conflict") {
               controller.enqueue({ type: "error", error: new Error("Fixture model request failure") });
             } else {
               controller.enqueue({ type: "text-start", id: "reply" });
@@ -73,6 +103,7 @@ export function createFakeModel() {
               const response = deletion && artifact?.status ? "删除决断：" + artifact.status
                 : searching ? entries.map((entry) => "[" + entry.title + "](" + entry.url + ")").join("\n") || "没有相关条目"
                 : retryCase ? "已从已有产物继续"
+                : text.startsWith("update artifact ") && artifact?.version ? "已保存为 v" + artifact.version
                 : text === "long transcript" ? Array.from({ length: 80 }, (_, index) => "第 " + (index + 1) + " 段").join("\n\n")
                 : text === "inspect context" ? "模型收到 " + prompt.filter(({ role }) => role !== "system").length + " 条消息"
                 : "已收到：" + text;

@@ -68,6 +68,18 @@ export function openConversationDatabase(filename: string) {
       key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (approval_id, key)
     );
     `);
+    const columns = sqlite.pragma("table_info('conversations')") as { name: string }[];
+    const branchColumns = {
+      parent_conversation_id: "TEXT REFERENCES conversations(id) ON DELETE SET NULL",
+      branch_source_message_id: "TEXT",
+      branch_kind: "TEXT",
+    };
+    for (const [name, definition] of Object.entries(branchColumns)) {
+      if (!columns.some((column) => column.name === name)) {
+        sqlite.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${definition}`);
+      }
+    }
+    sqlite.exec("CREATE INDEX IF NOT EXISTS conversations_parent ON conversations(parent_conversation_id)");
   });
   try {
     initialize.immediate();
