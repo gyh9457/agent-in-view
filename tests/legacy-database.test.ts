@@ -67,6 +67,15 @@ test("migrates existing conversations and keeps their branches after parent dele
     const migrated = openConversationDatabase(filename);
     try {
       const store = createStore(migrated);
+      expect(migrated.pragma("table_info('attachments')")).toEqual([
+        expect.objectContaining({ name: "id", type: "TEXT", pk: 1 }),
+        expect.objectContaining({ name: "sha256", type: "TEXT", notnull: 1 }),
+        expect.objectContaining({ name: "kind", type: "TEXT", notnull: 1 }),
+        expect.objectContaining({ name: "filename", type: "TEXT", notnull: 1 }),
+        expect.objectContaining({ name: "media_type", type: "TEXT", notnull: 1 }),
+        expect.objectContaining({ name: "size_bytes", type: "INTEGER", notnull: 1 }),
+        expect.objectContaining({ name: "created_at", type: "TEXT", notnull: 1 }),
+      ]);
       expect(store.list()[0]).toMatchObject({ id: "parent", parentConversationId: null });
       expect(store.recover("parent")).toMatchObject({ compactionCheckpoints: [], lastRun: { inputTokens: null } });
       expect(migrated.pragma("index_list('conversations')")).toContainEqual(expect.objectContaining({ name: "conversations_parent" }));

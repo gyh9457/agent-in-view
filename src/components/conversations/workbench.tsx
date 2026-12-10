@@ -2,6 +2,7 @@
 
 import { useChat } from "@ai-sdk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { generateId, type UIMessage } from "ai";
 import { ArrowDown, GitBranch, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -12,13 +13,18 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import { ArtifactDrawer, ArtifactPanel } from "./artifact-panel";
 import { useCompactLayout } from "./media";
 import { ToolPart } from "./tool-part";
-import { useWorkbench } from "./ui-state";
+import {
+  attachmentSubmission, conversationDraftKey, editMessageDraftKey, emptyAttachmentDraft,
+  newConversationDraftKey, useAttachmentDraft, useWorkbench,
+} from "./ui-state";
 import { Button } from "@/components/ui/button";
-import { maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
+import { isAttachmentPart, maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
 import { api, artifactKey, conversationKey, conversationListKey } from "./api";
-import { Composer } from "./composer";
+import { Composer, type ComposerSubmission } from "./composer";
 import { ConversationTransport } from "./chat-transport";
+import { AttachmentCard } from "./attachment-preview";
+import { AttachmentInput } from "./attachment-input";
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
   return <Shell conversationId={id}>{id ? <SavedConversation key={id} id={id} configurationHint={configurationHint} /> : <NewConversation configurationHint={configurationHint} />}</Shell>;
@@ -28,15 +34,19 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
   const router = useRouter();
   const client = useQueryClient();
   const create = useMutation({
-    mutationFn: (text: string) => api<Conversation>("/api/conversations", "POST", { firstMessage: text }),
-    onSuccess: ({ id }) => {
+    mutationFn: ({ text, attachments }: ComposerSubmission) => api<Conversation>("/api/conversations", "POST", {
+      firstMessage: text,
+      attachmentIds: attachments.map(({ id }) => id),
+    }),
+    onSuccess: ({ id }, { onAccepted }) => {
+      onAccepted();
       void client.invalidateQueries({ queryKey: conversationListKey });
       router.push("/c/" + id);
     },
   });
   return <main className="new-conversation">
     <h1>新会话</h1>
-    <Composer send={create.mutate} busy={create.isPending || create.isSuccess} />
+    <Composer draftKey={newConversationDraftKey} send={create.mutate} busy={create.isPending || create.isSuccess} />
     {create.isError ? <p role="alert">{create.error.message}</p> : configurationHint && <p role="status">{configurationHint}</p>}
   </main>;
 }
@@ -75,6 +85,23 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const client = useQueryClient();
   const router = useRouter();
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const editDraftKey = editing ? editMessageDraftKey(id, editing.id) : undefined;
+  const { attachments: editAttachments } = useAttachmentDraft(editDraftKey);
+  const { readyAttachments: readyEditAttachments, canSubmit: canSubmitEdit } = attachmentSubmission(editing?.text ?? "", editAttachments);
+
+  useEffect(() => {
+    if (editDraftKey) return () => {
+      useWorkbench.getState().updateAttachmentDraft(editDraftKey, () => emptyAttachmentDraft);
+    };
+  }, [editDraftKey]);
+
+  function editMessage(message: UIMessage) {
+    const attachments = message.parts.filter(isAttachmentPart).map(({ data }) => ({
+      key: data.id, filename: data.filename, status: "ready" as const, attachment: data,
+    }));
+    useWorkbench.getState().updateAttachmentDraft(editMessageDraftKey(id, message.id), () => ({ attachments }));
+    setEditing({ id: message.id, text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") });
+  }
   const refresh = () => {
     void client.invalidateQueries({ queryKey: conversationKey(id) });
     void client.invalidateQueries({ queryKey: conversationListKey });
@@ -99,6 +126,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const branch = useMutation({
     mutationFn: (input: BranchInput) => api<Conversation>("/api/conversations/" + id + "/branch", "POST", input),
     onSuccess: (conversation) => {
+      setEditing(null);
       refresh();
       router.push("/c/" + conversation.id);
     },
@@ -185,6 +213,22 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     setShowScroll(false);
   }
 
+  function send({ text, attachments, onAccepted }: ComposerSubmission) {
+    const messageId = generateId();
+    const parts: UIMessage["parts"] = text ? [{ type: "text", text }] : [];
+    for (const attachment of attachments) parts.push({ type: "data-attachment", data: attachment });
+    let accepted = false;
+    transport.expectAcceptance(messageId, () => {
+      accepted = true;
+      onAccepted();
+    });
+    setLiveCompaction(undefined);
+    scrollToBottom();
+    void sendMessage({ id: messageId, parts }).finally(() => {
+      if (!accepted) setMessages((messages) => messages.filter(({ id }) => id !== messageId));
+    });
+  }
+
   return <Group className="chat-layout" orientation="horizontal">
     <Panel id="conversation" minSize={compact ? 0 : "20rem"}><main className="conversation-chat">
     <header className="chat-heading">
@@ -210,25 +254,35 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           return <Fragment key={message.id}><article data-role={message.role} className="chat-message">
             {inherited && message.parts.some(({ type }) => type === "data-artifact") &&
               <p className="message-provenance">历史回复沿用来源会话的版本描述</p>}
-            {editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
+            {editDraftKey && editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
               event.preventDefault();
-              if (!branchBusy && editing.text.trim()) {
-                branch.mutate({ kind: "edit", sourceMessageId: message.id, text: editing.text });
+              if (!branchBusy && canSubmitEdit) {
+                branch.mutate({
+                  kind: "edit",
+                  sourceMessageId: message.id,
+                  text: editing.text.trim(),
+                  attachmentIds: readyEditAttachments.map(({ attachment }) => attachment.id),
+                });
               }
             }}>
-              <textarea aria-label="编辑消息" value={editing.text} disabled={branchBusy}
-                onChange={(event) => setEditing({ id: message.id, text: event.target.value })} maxLength={maxMessageLength} />
-              <div className="actions">
+              <AttachmentInput draftKey={editDraftKey} disabled={branchBusy} actions={<>
                 <Button type="button" disabled={branchBusy} onClick={() => { setEditing(null); branch.reset(); }}>取消</Button>
-                <Button type="submit" variant="primary" disabled={branchBusy || !editing.text.trim()}>发送为新分支</Button>
-              </div>
-            </form> : <>{message.parts.map((part, index) => part.type === "text" ? <div className="markdown" key={index}>
-              <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
-            </div> : <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact} />)}
+                <Button type="submit" variant="primary" disabled={branchBusy || !canSubmitEdit}>发送为新分支</Button>
+              </>}>
+                <textarea aria-label="编辑消息" value={editing.text} disabled={branchBusy}
+                  onChange={(event) => setEditing({ id: message.id, text: event.target.value })} maxLength={maxMessageLength} />
+              </AttachmentInput>
+            </form> : <>{message.parts.map((part, index) => {
+              if (part.type === "text") return <div className="markdown" key={index}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
+              </div>;
+              if (isAttachmentPart(part)) return <AttachmentCard key={part.data.id} attachment={part.data} />;
+              return <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact} />;
+            })}
               {message.role === "user" && savedMessageIds.has(message.id) && <Button className="message-action" variant="ghost" disabled={branchBusy}
                 onClick={() => {
                   branch.reset();
-                  setEditing({ id: message.id, text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") });
+                  editMessage(message);
                 }}>编辑</Button>}
               {message.role === "assistant" && savedMessageIds.has(message.id) && firstUser >= 0 && firstUser < index &&
                 <Button className="message-action" variant="ghost" disabled={branchBusy} onClick={() => {
@@ -269,11 +323,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={snapshot.contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer busy={busy} send={(text) => {
-        setLiveCompaction(undefined);
-        scrollToBottom();
-        void sendMessage({ text });
-      }} stop={() => stop.mutate()} />
+      <Composer draftKey={conversationDraftKey(id)} busy={busy} send={send} stop={() => stop.mutate()} />
       {!busy && configurationHint && <p role="status">{configurationHint}</p>}
     </div>
     </main></Panel>

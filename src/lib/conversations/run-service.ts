@@ -1,7 +1,9 @@
 import { convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse, readUIMessageStream, stepCountIs, streamText, type LanguageModel, type UIMessage, type UIMessageChunk } from "ai";
-import { deleteLibraryItemInput, type ConversationSnapshot, type DecisionInput, type Run, type RunEvent } from "./contracts";
+import { deleteLibraryItemInput, isAttachmentPart, type ConversationSnapshot, type DecisionInput, type Run, type RunEvent } from "./contracts";
 import { conversationSystem, modelStepTimeout, prepareContext, readContext } from "./compaction";
 import { estimatedInput, type InputTokenCalibration } from "./context-budget";
+import { expandAttachments } from "./attachment-context";
+import { isVisionRequestError, modelSupportsVision, visionUnsupported } from "./model";
 import { conversationTools } from "./tools";
 import { RequestError } from "./http";
 import type { ConversationStore } from "./store";
@@ -40,14 +42,22 @@ export class RunService {
     let status: "completed" | "stopped" | "failed" = "completed";
     let error: string | null = null;
     let usage: InputTokenCalibration | undefined;
+    let hasImageInput = false;
     const publish = (chunk: UIMessageChunk) => {
       this.store.append(run.id, chunk);
       this.wake(state);
     };
     try {
       publish({ type: "start", messageId: run.id });
-      const { history, system, checkpoint } = await prepareContext(this.store, run, abort.signal,
+      const { history, system, checkpoint, text } = await prepareContext(this.store, run, abort.signal,
         (data) => publish({ type: "data-compaction", data, transient: true }), () => this.wake(state));
+      const attachments = await expandAttachments(this.store.attachments, history, text, abort.signal);
+      hasImageInput = [...attachments.values()].some(({ type }) => type === "file");
+      if (hasImageInput && !modelSupportsVision()) {
+        status = "failed";
+        error = visionUnsupported;
+        return;
+      }
       let steps = 0;
       let resumedAfterApproval = false;
       let pendingHistory = history;
@@ -61,7 +71,10 @@ export class RunService {
           model,
           tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
           system: prompt,
-          messages: await convertToModelMessages(pendingHistory, { ignoreIncompleteToolCalls: true }),
+          messages: await convertToModelMessages(pendingHistory, {
+            ignoreIncompleteToolCalls: true,
+            convertDataPart: (part) => isAttachmentPart(part) ? attachments.get(part) : undefined,
+          }),
           abortSignal: abort.signal,
           stopWhen: stepCountIs(budget),
           timeout: { stepMs: modelStepTimeout },
@@ -69,16 +82,24 @@ export class RunService {
           onError: () => {},
           onStepFinish: firstRequest ? ({ stepNumber, usage: stepUsage }) => {
             if (stepNumber === 0 && stepUsage.inputTokens !== undefined) {
-              usage = { inputTokens: stepUsage.inputTokens, estimatedInputTokens: estimatedInput(prompt, history) };
+              usage = { inputTokens: stepUsage.inputTokens, estimatedInputTokens: estimatedInput(prompt, history, attachments) };
             }
           } : undefined,
         });
-        for await (const chunk of result.toUIMessageStream({ sendStart: false, sendFinish: false })) {
+        let streamError: unknown;
+        const chunks = result.toUIMessageStream({
+          sendStart: false, sendFinish: false, redactToolErrors: false,
+          onError: (cause) => {
+            streamError = cause;
+            return "An error occurred.";
+          },
+        });
+        for await (const chunk of chunks) {
           if (chunk.type === "abort") {
             if (abort.signal.aborted) break;
             throw new Error("Model step aborted");
           }
-          if (chunk.type === "error") throw new Error(chunk.errorText);
+          if (chunk.type === "error") throw streamError ?? new Error(chunk.errorText);
           if (chunk.type === "start-step") steps++;
           publish(chunk);
           if (chunk.type === "tool-input-available" && chunk.toolName === "deleteLibraryItem") {
@@ -110,10 +131,10 @@ export class RunService {
         pendingHistory = assistant ? [...history, assistant] : history;
         resumedAfterApproval = steps <= 10;
       }
-    } catch {
+    } catch (cause) {
       if (!abort.signal.aborted) {
         status = "failed";
-        error = "执行中断，已保留前序结果。可以重试。";
+        error = hasImageInput && isVisionRequestError(cause) ? visionUnsupported : "执行中断，已保留前序结果。可以重试。";
       }
     } finally {
       if (abort.signal.aborted) status = "stopped";
@@ -169,7 +190,7 @@ export class RunService {
   async recover(id: string): Promise<ConversationSnapshot> {
     await this.reconcile(id);
     const base = this.store.recover(id);
-    const { usage } = readContext(this.store, id, base.compactionCheckpoints.at(-1), base.activeRun ?? undefined);
+    const { usage } = await readContext(this.store, id, base.compactionCheckpoints.at(-1), base.activeRun ?? undefined);
     const message = base.prefix.length ? await assistantMessage(base.prefix) : undefined;
     return { ...base, contextUsage: usage, messages: message ? [...base.messages, message] : base.messages };
   }

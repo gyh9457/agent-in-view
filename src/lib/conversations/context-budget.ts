@@ -1,8 +1,10 @@
-import { isToolUIPart, type UIMessage } from "ai";
-import type { ContextUsage } from "./contracts";
+import { isToolUIPart, type FilePart, type TextPart, type UIMessage } from "ai";
+import { isAttachmentPart, type AttachmentPart, type ContextUsage } from "./contracts";
 
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 const truncation = " […]";
+export const attachmentTextTokenLimit = 4_000;
+export const imageAttachmentTokens = 1_000;
 
 export function estimateTokens(text: string) {
   const wide = text.match(cjk)?.length ?? 0;
@@ -18,18 +20,26 @@ export function contextBudget() {
   };
 }
 
-export function clipText(text: string, budget: number) {
-  if (estimateTokens(text) <= budget) return text;
-  const markerTokens = estimateTokens(truncation);
-  if (budget < markerTokens) return "";
+export function modelInputBudget({ contextWindow, threshold }: ReturnType<typeof contextBudget>) {
+  return Math.floor(contextWindow * Math.max(0.9, threshold));
+}
+
+export function textPrefix(text: string, budget: number, count = estimateTokens) {
   let low = 0;
   let high = text.length;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (estimateTokens(text.slice(0, middle)) + markerTokens <= budget) low = middle;
+    if (count(text.slice(0, middle)) <= budget) low = middle;
     else high = middle - 1;
   }
-  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "") + truncation;
+  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+export function clipText(text: string, budget: number) {
+  if (estimateTokens(text) <= budget) return text;
+  const markerTokens = estimateTokens(truncation);
+  if (budget < markerTokens) return "";
+  return textPrefix(text, budget - markerTokens) + truncation;
 }
 
 export function modelHistory(messages: UIMessage[], contextWindow: number) {
@@ -44,27 +54,35 @@ export function modelHistory(messages: UIMessage[], contextWindow: number) {
         const output = typeof part.output === "string" ? part.output : JSON.stringify(part.output) ?? "";
         return [estimateTokens(output) > toolBudget ? { ...part, output: clipText(output, toolBudget) } : part];
       }
-      return part.type.startsWith("data-") ? [] : [part];
+      return part.type.startsWith("data-") && !isAttachmentPart(part) ? [] : [part];
     }),
   })).filter((message) => message.parts.length > 0);
 }
 
-export function messageTokens(message: UIMessage) {
-  return 4 + message.parts.reduce((sum, part) => sum + estimateTokens(
-    part.type === "text" || part.type === "reasoning" ? part.text : JSON.stringify(part),
-  ), 0);
+type AttachmentInputs = ReadonlyMap<AttachmentPart, TextPart | FilePart>;
+
+function messageTokens(message: UIMessage, attachments?: AttachmentInputs) {
+  return 4 + message.parts.reduce((sum, part) => {
+    if (isAttachmentPart(part)) {
+      const expanded = attachments?.get(part);
+      if (expanded?.type === "text") return sum + estimateTokens(expanded.text);
+      return sum + (part.data.kind === "image" ? imageAttachmentTokens : 0);
+    }
+    return sum + estimateTokens(part.type === "text" || part.type === "reasoning" ? part.text : JSON.stringify(part));
+  }, 0);
 }
 
-export function estimatedInput(system: string, history: UIMessage[]) {
-  return estimateTokens(system) + history.reduce((sum, message) => sum + messageTokens(message), 0);
+export function estimatedInput(system: string, history: UIMessage[], attachments?: AttachmentInputs) {
+  return estimateTokens(system) + history.reduce((sum, message) => sum + messageTokens(message, attachments), 0);
 }
 
 export type InputTokenCalibration = { inputTokens: number; estimatedInputTokens: number };
 
 export function contextUsage(system: string, history: UIMessage[],
   calibration: { inputTokens: number | null; estimatedInputTokens: number | null } | undefined,
+  attachments?: AttachmentInputs,
 ): ContextUsage {
-  const estimated = estimatedInput(system, history);
+  const estimated = estimatedInput(system, history, attachments);
   const actual = calibration?.inputTokens;
   const reference = calibration?.estimatedInputTokens;
   const calibrated = actual != null && reference != null;
@@ -77,11 +95,11 @@ export function contextUsage(system: string, history: UIMessage[],
 
 // A tool call and its result are encoded in the same persisted assistant part.
 // Split only between messages and always include the latest user message.
-export function tailStart(history: UIMessage[], budget: number) {
+export function tailStart(history: UIMessage[], budget: number, attachments?: AttachmentInputs) {
   const lastUser = history.findLastIndex(({ role }) => role === "user");
   let start = history.length;
   while (start > 0) {
-    const cost = messageTokens(history[start - 1]);
+    const cost = messageTokens(history[start - 1], attachments);
     if (cost > budget && (lastUser === -1 || start - 1 < lastUser)) break;
     budget -= cost;
     start--;
@@ -89,13 +107,14 @@ export function tailStart(history: UIMessage[], budget: number) {
   return start;
 }
 
-export function fitHistory(history: UIMessage[], budget: number) {
-  const tail = history.slice(tailStart(history, budget));
-  if (tail.reduce((sum, message) => sum + messageTokens(message), 0) <= budget) return tail;
+export function fitHistory(history: UIMessage[], budget: number, attachments: AttachmentInputs) {
+  const tail = history.slice(tailStart(history, budget, attachments));
+  if (estimatedInput("", tail) <= budget) return tail;
   // A retry may have a large partial assistant reply after the triggering user.
   const user = tail.find(({ role }) => role === "user");
   if (!user) return [];
-  let remaining = Math.max(0, budget - 4);
+  const images = user.parts.filter((part) => isAttachmentPart(part) && part.data.kind === "image").length;
+  let remaining = Math.max(0, budget - 4 - images * imageAttachmentTokens);
   const parts = user.parts.map((part) => {
     if (part.type !== "text") return part;
     const text = clipText(part.text, remaining);
