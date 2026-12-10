@@ -1,5 +1,7 @@
 import { convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse, readUIMessageStream, stepCountIs, streamText, type LanguageModel, type UIMessage, type UIMessageChunk } from "ai";
 import { deleteLibraryItemInput, type ConversationSnapshot, type DecisionInput, type Run, type RunEvent } from "./contracts";
+import { conversationSystem, modelStepTimeout, prepareContext, readContext } from "./compaction";
+import { estimatedInput, type InputTokenCalibration } from "./context-budget";
 import { conversationTools } from "./tools";
 import { RequestError } from "./http";
 import type { ConversationStore } from "./store";
@@ -22,15 +24,6 @@ async function assistantMessage(events: RunEvent[]) {
   return result;
 }
 
-function modelHistory(messages: UIMessage[]) {
-  return messages.filter((message) => message.parts.length > 0).map((message) => ({
-    ...message,
-    parts: message.parts.filter((part) => !("state" in part) ||
-      !part.type.startsWith("tool-") ||
-      ["output-available", "output-error", "output-denied"].includes(part.state ?? "")),
-  })).filter((message) => message.parts.length > 0);
-}
-
 export class RunService {
   private active = new Map<string, ActiveRun>();
 
@@ -46,34 +39,39 @@ export class RunService {
     const { abort } = state;
     let status: "completed" | "stopped" | "failed" = "completed";
     let error: string | null = null;
+    let usage: InputTokenCalibration | undefined;
     const publish = (chunk: UIMessageChunk) => {
       this.store.append(run.id, chunk);
       this.wake(state);
     };
     try {
       publish({ type: "start", messageId: run.id });
-      const { branchKind } = this.store.getConversation(run.conversationId);
-      const history = modelHistory(this.store.recentMessages(run.conversationId));
+      const { history, system, checkpoint } = await prepareContext(this.store, run, abort.signal,
+        (data) => publish({ type: "data-compaction", data, transient: true }), () => this.wake(state));
       let steps = 0;
       let resumedAfterApproval = false;
       let pendingHistory = history;
       while ((steps < 10 || resumedAfterApproval) && !abort.signal.aborted) {
         const budget = Math.max(1, 10 - steps);
+        const prompt = resumedAfterApproval ? conversationSystem(this.store, run.conversationId, checkpoint, run.retry) : system;
+        const firstRequest = steps === 0;
         resumedAfterApproval = false;
         const resolved = new Set(this.store.getToolApprovals(run.id).map(({ id }) => id));
         const result = streamText({
           model,
           tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
-          system: "你是本地工作台中的协作助手。使用用户的语言回复。按需创建和更新产物。当前产物目录：" +
-            JSON.stringify(this.store.listArtifacts(run.conversationId)) +
-            (branchKind ? "\n这是分支会话。产物副本从 v1 起独立编号。更新时以当前产物目录中的 ID 和版本为准，历史工具调用的版本仅供参考。" : "") +
-            (run.retry ? "\n这是用户发起的重试。沿用历史中已完成的结果与已有产物，从失败处继续，避免重复副作用。" : ""),
+          system: prompt,
           messages: await convertToModelMessages(pendingHistory, { ignoreIncompleteToolCalls: true }),
           abortSignal: abort.signal,
           stopWhen: stepCountIs(budget),
-          timeout: { stepMs: 90_000 },
+          timeout: { stepMs: modelStepTimeout },
           maxRetries: 0,
           onError: () => {},
+          onStepFinish: firstRequest ? ({ stepNumber, usage: stepUsage }) => {
+            if (stepNumber === 0 && stepUsage.inputTokens !== undefined) {
+              usage = { inputTokens: stepUsage.inputTokens, estimatedInputTokens: estimatedInput(prompt, history) };
+            }
+          } : undefined,
         });
         for await (const chunk of result.toUIMessageStream({ sendStart: false, sendFinish: false })) {
           if (chunk.type === "abort") {
@@ -109,7 +107,7 @@ export class RunService {
           });
         }
         const assistant = await assistantMessage(this.store.events(run.id, 0));
-        pendingHistory = assistant ? [...history, assistant].slice(-20) : history;
+        pendingHistory = assistant ? [...history, assistant] : history;
         resumedAfterApproval = steps <= 10;
       }
     } catch {
@@ -122,7 +120,7 @@ export class RunService {
       else if (status === "failed") abort.abort();
       try {
         const message = await assistantMessage(this.store.events(run.id, 0));
-        this.store.finish(run, status, error, message);
+        this.store.finish(run, status, error, message, usage);
       } catch (finishError) {
         console.error("Could not save run", finishError);
         this.store.finish(run, "failed", "无法保存此次执行，可以重试。");
@@ -171,8 +169,9 @@ export class RunService {
   async recover(id: string): Promise<ConversationSnapshot> {
     await this.reconcile(id);
     const base = this.store.recover(id);
+    const { usage } = readContext(this.store, id, base.compactionCheckpoints.at(-1), base.activeRun ?? undefined);
     const message = base.prefix.length ? await assistantMessage(base.prefix) : undefined;
-    return { ...base, messages: message ? [...base.messages, message] : base.messages };
+    return { ...base, contextUsage: usage, messages: message ? [...base.messages, message] : base.messages };
   }
 
   async list() {

@@ -36,6 +36,18 @@ export function openConversationDatabase(filename: string) {
       status TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, error TEXT, retry INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS runs_conversation ON runs(conversation_id);
+    CREATE TABLE IF NOT EXISTS compaction_checkpoints (
+      id TEXT PRIMARY KEY NOT NULL,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      boundary_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      boundary_position INTEGER NOT NULL, covered_message_count INTEGER NOT NULL,
+      summary TEXT NOT NULL, summary_tokens INTEGER NOT NULL,
+      previous_checkpoint_id TEXT REFERENCES compaction_checkpoints(id),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS compaction_checkpoints_conversation_boundary
+      ON compaction_checkpoints(conversation_id, boundary_position);
     CREATE TABLE IF NOT EXISTS run_events (
       run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
       seq INTEGER NOT NULL, chunk TEXT NOT NULL, PRIMARY KEY (run_id, seq)
@@ -77,6 +89,12 @@ export function openConversationDatabase(filename: string) {
     for (const [name, definition] of Object.entries(branchColumns)) {
       if (!columns.some((column) => column.name === name)) {
         sqlite.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${definition}`);
+      }
+    }
+    const runColumns = sqlite.pragma("table_info('runs')") as { name: string }[];
+    for (const name of ["input_tokens", "estimated_input_tokens"]) {
+      if (!runColumns.some((column) => column.name === name)) {
+        sqlite.exec(`ALTER TABLE runs ADD COLUMN ${name} INTEGER`);
       }
     }
     sqlite.exec("CREATE INDEX IF NOT EXISTS conversations_parent ON conversations(parent_conversation_id)");

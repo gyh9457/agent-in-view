@@ -12,7 +12,7 @@ export function hasModelConfiguration() {
   return usesTestModel() || Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_BASE_URL && process.env.OPENAI_MODEL);
 }
 
-export async function getModel(): Promise<LanguageModel> {
+export async function getModel(purpose: "conversation" | "compaction" = "conversation"): Promise<LanguageModel> {
   if (usesTestModel()) {
     const { createFakeModel } = await import("../../../tests/fixtures/model");
     return createFakeModel();
@@ -21,5 +21,6 @@ export async function getModel(): Promise<LanguageModel> {
   if (!apiKey || !baseURL || !model) {
     throw new RequestError(503, modelConfigurationHint);
   }
-  return createOpenAICompatible({ name: "local-workbench", apiKey, baseURL }).chatModel(model);
+  const modelId = purpose === "compaction" ? process.env.OPENAI_COMPACTION_MODEL?.trim() || model : model;
+  return createOpenAICompatible({ name: "local-workbench", apiKey, baseURL }).chatModel(modelId);
 }

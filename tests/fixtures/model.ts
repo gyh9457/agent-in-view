@@ -1,4 +1,6 @@
 import { MockLanguageModelV3 } from "ai/test";
+import { setTimeout as delay } from "node:timers/promises";
+import { estimateTokens } from "../../src/lib/conversations/context-budget";
 
 const finish = {
   type: "finish",
@@ -11,6 +13,18 @@ const finish = {
 
 export function createFakeModel() {
   return new MockLanguageModelV3({
+    async doGenerate({ prompt, abortSignal }) {
+      const input = JSON.stringify(prompt);
+      if (input.includes("fail compaction")) throw new Error("Fixture summary failure");
+      if (input.includes("truncated compaction")) return {
+        ...finish, finishReason: { unified: "length", raw: "length" },
+        content: [{ type: "text", text: "未完成" }], warnings: [],
+      };
+      if (input.includes("slow compaction")) await delay(2_500, undefined, { signal: abortSignal });
+      const text = input.includes("empty compaction") ? " \n " :
+        input.includes("保留对话目标与约束") ? "已合并前序摘要与新增约束。" : "保留对话目标与约束。";
+      return { ...finish, content: [{ type: "text", text }], warnings: [] };
+    },
     async doStream({ prompt }) {
       const user = prompt.findLast((message) => message.role === "user");
       const text = user?.content.map((part) => part.type === "text" ? part.text : "").join("") ?? "";
@@ -22,8 +36,18 @@ export function createFakeModel() {
       const deletion = text.startsWith("delete item ");
       const searching = text.startsWith("search library ");
       const retryCase = text === "fail after artifact";
-      const isRetry = prompt.some((message) => message.role === "system" && message.content.includes("这是用户发起的重试"));
+      const systemMessage = prompt.find((message) => message.role === "system");
+      const system = systemMessage?.role === "system" ? systemMessage.content : "";
+      const isRetry = system.includes("这是用户发起的重试");
       const calls: { name: string; input: object }[] = [];
+      const inputTokens = prompt.reduce((total, message) => total + (
+        message.role === "system" ? estimateTokens(message.content) :
+          4 + message.content.reduce((sum, part) => sum + estimateTokens(part.type === "text" ? part.text : JSON.stringify(part)), 0)
+      ), 0);
+      const usage = {
+        ...finish.usage,
+        inputTokens: { ...finish.usage.inputTokens, total: inputTokens, noCache: inputTokens },
+      };
 
       if (!lastTool && deletion) calls.push({ name: "deleteLibraryItem", input: { libraryItemId: text.slice(12) } });
       if (!lastTool && searching) calls.push({ name: "searchLibrary", input: { query: text.slice(15) } });
@@ -89,7 +113,7 @@ export function createFakeModel() {
               calls.forEach((call, index) => controller.enqueue({
                 type: "tool-call", toolCallId: "call-" + prompt.length + "-" + index, toolName: call.name, input: JSON.stringify(call.input),
               }));
-              controller.enqueue({ ...finish, finishReason: { unified: "tool-calls", raw: "tool-calls" } });
+              controller.enqueue({ ...finish, usage, finishReason: { unified: "tool-calls", raw: "tool-calls" } });
             } else if (text === "fail model request" || retryCase && artifact?.status === "version_conflict") {
               controller.enqueue({ type: "error", error: new Error("Fixture model request failure") });
             } else {
@@ -100,16 +124,31 @@ export function createFakeModel() {
                 await new Promise((resolve) => setTimeout(resolve, text === "slow reconnect" ? 2500 : 1800));
               }
               const entries = Array.isArray(data) ? data as { title: string; url: string }[] : [];
-              const response = deletion && artifact?.status ? "删除决断：" + artifact.status
+              const baseline = system.includes("<conversation_summary>")
+                ? "；模型收到 " + prompt.filter(({ role }) => role !== "system").length + " 条消息和历史摘要" : "";
+              const response = deletion && artifact?.status ? "删除决断：" + artifact.status + baseline
                 : searching ? entries.map((entry) => "[" + entry.title + "](" + entry.url + ")").join("\n") || "没有相关条目"
                 : retryCase ? "已从已有产物继续"
                 : text.startsWith("update artifact ") && artifact?.version ? "已保存为 v" + artifact.version
                 : text === "long transcript" ? Array.from({ length: 80 }, (_, index) => "第 " + (index + 1) + " 段").join("\n\n")
                 : text === "inspect context" ? "模型收到 " + prompt.filter(({ role }) => role !== "system").length + " 条消息"
+                : text === "inspect tool history" ? JSON.stringify({
+                  call: prompt.some((message) => message.role === "assistant" && message.content.some(
+                    (part) => part.type === "tool-call" && part.toolCallId === "historical-tool",
+                  )),
+                  result: prompt.find((message) => message.role === "tool" && message.content.some(
+                    (part) => part.type === "tool-result" && part.toolCallId === "historical-tool",
+                  ))?.content[0],
+                })
+                : text === "inspect compacted context" ? JSON.stringify({
+                  summary: system.split("<conversation_summary>\n")[1]?.split("\n</conversation_summary>")[0],
+                  messages: prompt.filter(({ role }) => role !== "system").length,
+                  earlyMessage: JSON.stringify(prompt).includes("first historical message"),
+                })
                 : "已收到：" + text;
               controller.enqueue({ type: "text-delta", id: "reply", delta: response });
               controller.enqueue({ type: "text-end", id: "reply" });
-              controller.enqueue(finish);
+              controller.enqueue({ ...finish, usage });
             }
             controller.close();
           },

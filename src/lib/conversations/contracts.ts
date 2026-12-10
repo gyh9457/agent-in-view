@@ -92,9 +92,35 @@ export type Run = {
   error: string | null;
   createdAt: string;
   retry: boolean;
+  inputTokens: number | null;
 };
 
 export type RunEvent = { runId: string; seq: number; chunk: UIMessageChunk };
+
+export type CompactionCheckpoint = {
+  id: string;
+  conversationId: string;
+  runId: string;
+  boundaryMessageId: string;
+  boundaryPosition: number;
+  coveredMessageCount: number;
+  summary: string;
+  summaryTokens: number;
+  previousCheckpointId: string | null;
+  createdAt: string;
+};
+
+export type ContextUsage = {
+  inputTokens: number;
+  contextWindow: number;
+  threshold: number;
+  calibrated: boolean;
+};
+
+export type CompactionEvent =
+  | { status: "started" }
+  | { status: "completed"; checkpoint: Omit<CompactionCheckpoint, "summary"> }
+  | { status: "failed"; reason: string };
 
 export type ConversationSnapshot = {
   conversation: Conversation;
@@ -106,6 +132,9 @@ export type ConversationSnapshot = {
   lastRun: Run | null;
   lastSeq: number;
   prefix: RunEvent[];
+  compactionCheckpoints: CompactionCheckpoint[];
+  contextUsage: ContextUsage;
+  lastCompaction: CompactionEvent | null;
   artifacts: ArtifactSummary[];
   approvals: Approval[];
 };

@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, GitBranch, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Group, Panel, Separator } from "react-resizable-panels";
@@ -14,7 +14,7 @@ import { useCompactLayout } from "./media";
 import { ToolPart } from "./tool-part";
 import { useWorkbench } from "./ui-state";
 import { Button } from "@/components/ui/button";
-import { maxMessageLength, type BranchInput, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
+import { maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
 import { api, artifactKey, conversationKey, conversationListKey } from "./api";
 import { Composer } from "./composer";
@@ -59,6 +59,18 @@ function savedHistory(snapshot: ConversationSnapshot) {
   return activeMessageId ? snapshot.messages.filter(({ id }) => id !== activeMessageId) : snapshot.messages;
 }
 
+function ContextIndicator({ usage }: { usage: ContextUsage }) {
+  const { inputTokens, contextWindow, threshold, calibrated } = usage;
+  const ratio = inputTokens / contextWindow;
+  const format = new Intl.NumberFormat("zh-CN");
+  const percent = new Intl.NumberFormat("zh-CN", { style: "percent" });
+  return <div className="context-usage" role="group" aria-label="上下文占用">
+    <meter aria-label="上下文窗口占用比例" max={contextWindow} high={contextWindow * threshold}
+      optimum={0} value={Math.min(inputTokens, contextWindow)} />
+    <span>{calibrated ? "校准" : "估算"} {format.format(inputTokens)} / {format.format(contextWindow)} Token（{percent.format(ratio)}）</span>
+  </div>;
+}
+
 function ConversationChat({ id, snapshot, configurationHint }: { id: string; snapshot: ConversationSnapshot; configurationHint?: string }) {
   const client = useQueryClient();
   const router = useRouter();
@@ -68,6 +80,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     void client.invalidateQueries({ queryKey: conversationListKey });
   };
   const [transport] = useState(() => new ConversationTransport(id, refresh));
+  const [liveCompaction, setLiveCompaction] = useState<{ runId?: string; event: CompactionEvent }>();
   const initialRun = useRef(snapshot.activeRun);
   const compact = useCompactLayout();
   const panel = useWorkbench((state) => state.panels[id]);
@@ -100,6 +113,11 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     transport,
     onFinish: refresh,
     onData: (part) => {
+      if (part.type === "data-compaction") {
+        const event = part.data as CompactionEvent;
+        setLiveCompaction({ runId: transport.runId, event });
+        if (event.status !== "started") void client.invalidateQueries({ queryKey: conversationKey(id) });
+      }
       if (part.type === "data-approval") void client.invalidateQueries({ queryKey: conversationKey(id) });
       if (part.type === "data-artifact") {
         const { artifactId } = part.data as { artifactId: string };
@@ -123,6 +141,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const viewport = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [showScroll, setShowScroll] = useState(false);
+  const checkpoint = snapshot.compactionCheckpoints.at(-1);
 
   useEffect(() => {
     if (preferredArtifactId && !useWorkbench.getState().panels[id]) {
@@ -139,7 +158,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   useLayoutEffect(() => {
     const element = viewport.current;
     if (element && atBottom.current) element.scrollTop = element.scrollHeight;
-  }, [messages]);
+  }, [messages, checkpoint?.id]);
 
   const stop = useMutation({ mutationFn: async () => {
     const runId = transport.runId ?? snapshot.activeRun?.id;
@@ -154,6 +173,11 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     },
   });
   const busy = opening || status === "submitted" || status === "streaming" || retry.isPending;
+  const compaction = liveCompaction && liveCompaction.runId === transport.runId
+    ? liveCompaction.event
+    : (!busy || snapshot.activeRun) && (!transport.runId || transport.runId === snapshot.lastRun?.id) ? snapshot.lastCompaction : null;
+  const compactionNotice = compaction?.status === "started" && busy ? "正在压缩上下文"
+    : compaction?.status === "failed" ? compaction.reason : null;
 
   function scrollToBottom() {
     atBottom.current = true;
@@ -183,7 +207,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           const children = branchesByMessage.get(message.id);
           const inherited = inheritedAssistantMessageIds.has(message.id);
           const approvals = snapshot.approvals.filter(({ runId }) => runId === message.id);
-          return <article key={message.id} data-role={message.role} className="chat-message">
+          return <Fragment key={message.id}><article data-role={message.role} className="chat-message">
             {inherited && message.parts.some(({ type }) => type === "data-artifact") &&
               <p className="message-provenance">历史回复沿用来源会话的版本描述</p>}
             {editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
@@ -216,7 +240,12 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
               <summary>{children.length} 个分支</summary>
               <ul>{children.map((child) => <li key={child.id}><Link href={"/c/" + child.id}>{child.title}</Link></li>)}</ul>
             </details>}
-          </article>;
+          </article>
+          {checkpoint?.boundaryMessageId === message.id && <details key={checkpoint.id} className="compaction-boundary">
+            <summary>已压缩前 {checkpoint.coveredMessageCount} 条消息</summary>
+            <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{checkpoint.summary}</ReactMarkdown></div>
+          </details>}
+          </Fragment>;
         })}
         {!busy && (error || snapshot.lastRun?.error || retry.error || stop.error) &&
           <p role="alert">{error?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message}</p>}
@@ -236,7 +265,15 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     </div>
     <div className="chat-footer">
       {showScroll && <Button onClick={scrollToBottom}><ArrowDown size={15} />回到底部</Button>}
-      <Composer busy={busy} send={(text) => { scrollToBottom(); void sendMessage({ text }); }} stop={() => stop.mutate()} />
+      <div className="context-toolbar">
+        <ContextIndicator usage={snapshot.contextUsage} />
+        {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
+      </div>
+      <Composer busy={busy} send={(text) => {
+        setLiveCompaction(undefined);
+        scrollToBottom();
+        void sendMessage({ text });
+      }} stop={() => stop.mutate()} />
       {!busy && configurationHint && <p role="status">{configurationHint}</p>}
     </div>
     </main></Panel>

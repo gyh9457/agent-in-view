@@ -96,7 +96,7 @@ export function createArtifactStore(db: BetterSQLite3Database) {
         copies.set(artifactId, insertArtifact(tx, branchId, { kind, language }, snapshot).artifactId);
       }
 
-      return prefix.map((message) => ({
+      const history = prefix.map((message) => ({
         ...message,
         parts: message.parts.flatMap((part) => {
           // A stopped run can save a panel notification before its tool result exists.
@@ -112,6 +112,7 @@ export function createArtifactStore(db: BetterSQLite3Database) {
           return [remapArtifactIds(localPart, copies) as UIMessage["parts"][number]];
         }),
       }));
+      return { history, copies };
     },
     saveArtifact(conversationId: string, id: string, input: z.infer<typeof saveArtifactInput>) {
       return db.transaction((tx) => {

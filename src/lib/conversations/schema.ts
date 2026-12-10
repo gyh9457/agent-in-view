@@ -27,9 +27,24 @@ export const runs = sqliteTable("runs", {
   status: text().$type<RunStatus>().notNull(),
   lastSeq: integer("last_seq").notNull().default(0),
   error: text(),
+  inputTokens: integer("input_tokens"),
+  estimatedInputTokens: integer("estimated_input_tokens"),
   retry: integer({ mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at").notNull(),
 }, (table) => [index("runs_conversation").on(table.conversationId)]);
+
+export const compactionCheckpoints = sqliteTable("compaction_checkpoints", {
+  id: text().primaryKey(),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  boundaryMessageId: text("boundary_message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  boundaryPosition: integer("boundary_position").notNull(),
+  coveredMessageCount: integer("covered_message_count").notNull(),
+  summary: text().notNull(),
+  summaryTokens: integer("summary_tokens").notNull(),
+  previousCheckpointId: text("previous_checkpoint_id").references((): AnySQLiteColumn => compactionCheckpoints.id),
+  createdAt: text("created_at").notNull(),
+}, (table) => [index("compaction_checkpoints_conversation_boundary").on(table.conversationId, table.boundaryPosition)]);
 
 export const runEvents = sqliteTable("run_events", {
   runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),

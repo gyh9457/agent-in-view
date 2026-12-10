@@ -31,3 +31,11 @@ _Avoid_：Confirmation、Review
 **资料库条目（LibraryItem）**：
 通过 **审批** 确认发布到本地资料库的持久化内容，作为跨 **会话** 可检索的知识条目存在。
 _Avoid_：Note、LibraryDocument
+
+**上下文压缩（Context Compaction）**：
+当 **会话** 的模型输入上下文接近预算上限时，在 **执行轮次** 前置阶段将早期消息与既有摘要滚动合并为新摘要的非破坏性过程，原始历史消息保持完整不变。
+_Avoid_：Context Pruning、Truncation、History Compression
+
+**压缩检查点（Compaction Checkpoint）**：
+每次 **上下文压缩** 在特定历史消息边界处生成的不可变摘要快照，用于替代该边界之前的历史消息拼装后续模型上下文，并支持 **分支会话** 按分叉点回溯继承。
+_Avoid_：Summary Snapshot、Memory Node、Compaction Record
