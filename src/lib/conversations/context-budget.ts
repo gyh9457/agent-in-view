@@ -11,11 +11,11 @@ export function estimateTokens(text: string) {
   return wide + Math.ceil((text.replace(cjk, "").length) / 4);
 }
 
-export function contextBudget() {
+export function contextBudget(windowOverride?: number) {
   const window = Number(process.env.OPENAI_CONTEXT_WINDOW);
   const threshold = Number(process.env.OPENAI_COMPACTION_THRESHOLD);
   return {
-    contextWindow: Number.isSafeInteger(window) && window > 0 ? window : 128_000,
+    contextWindow: windowOverride ?? (Number.isSafeInteger(window) && window > 0 ? window : 128_000),
     threshold: threshold > 0 && threshold <= 1 ? threshold : 0.8,
   };
 }
@@ -81,13 +81,14 @@ export type InputTokenCalibration = { inputTokens: number; estimatedInputTokens:
 export function contextUsage(system: string, history: UIMessage[],
   calibration: { inputTokens: number | null; estimatedInputTokens: number | null } | undefined,
   attachments?: AttachmentInputs,
+  budget = contextBudget(),
 ): ContextUsage {
   const estimated = estimatedInput(system, history, attachments);
   const actual = calibration?.inputTokens;
   const reference = calibration?.estimatedInputTokens;
   const calibrated = actual != null && reference != null;
   return {
-    ...contextBudget(),
+    ...budget,
     inputTokens: calibrated ? Math.max(estimateTokens(system), actual + estimated - reference) : estimated,
     calibrated,
   };

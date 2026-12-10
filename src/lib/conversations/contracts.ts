@@ -14,23 +14,31 @@ function hasMessageContentWithAttachments({ text, attachmentIds }: { text: strin
   return hasMessageContent(text, attachmentIds?.length);
 }
 
+const modelId = z.string().trim().min(1).max(100);
+
 export const createConversation = z.strictObject({
+  modelId: modelId.optional(),
   firstMessage: optionalMessageText,
   attachmentIds: attachmentIdsInput.optional(),
 }).refine(({ firstMessage, attachmentIds }) => hasMessageContent(firstMessage, attachmentIds?.length));
-export const renameConversation = z.strictObject({ title: z.string().trim().min(1).max(120) });
+export const updateConversation = z.strictObject({
+  title: z.string().trim().min(1).max(120).optional(),
+  modelId: modelId.optional(),
+}).refine((input) => input.title !== undefined || input.modelId !== undefined);
+export const retryRunInput = z.strictObject({ modelId: modelId.optional() });
 const messageId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 export const sendMessage = z.strictObject({
   text: optionalMessageText,
   messageId: messageId.optional(),
+  modelId: modelId.optional(),
   attachmentIds: attachmentIdsInput.optional(),
 }).refine(hasMessageContentWithAttachments);
 export const createBranch = z.discriminatedUnion("kind", [
   z.strictObject({
-    kind: z.literal("edit"), sourceMessageId: messageId, text: optionalMessageText,
+    kind: z.literal("edit"), modelId: modelId.optional(), sourceMessageId: messageId, text: optionalMessageText,
     attachmentIds: attachmentIdsInput.optional(),
   }).refine(hasMessageContentWithAttachments),
-  z.strictObject({ kind: z.literal("regenerate"), sourceMessageId: messageId }),
+  z.strictObject({ kind: z.literal("regenerate"), modelId: modelId.optional(), sourceMessageId: messageId }),
 ]);
 export type BranchInput = z.infer<typeof createBranch>;
 export type BranchKind = BranchInput["kind"];
@@ -109,7 +117,17 @@ export type LibraryItem = {
   language: string | null; version: number; contentHash: string; title: string; content: string; createdAt: string;
 };
 
+export type ModelProfileMetadata = {
+  id: string;
+  label: string;
+  contextWindow: number;
+  supportsVision: boolean;
+};
+
+export type ModelCatalog = { models: ModelProfileMetadata[]; defaultModelId: string | null };
+
 export type Conversation = {
+  modelId: string | null;
   id: string;
   title: string;
   activeRunId: string | null;
@@ -129,8 +147,51 @@ export type Run = {
   error: string | null;
   createdAt: string;
   retry: boolean;
+  modelId: string | null;
+  modelLabel: string | null;
+  modelContextWindow: number | null;
+  modelSupportsVision: boolean | null;
+  retryOfRunId: string | null;
+  completedAt: string | null;
+  durationMs: number | null;
+  outputTokens: number | null;
   inputTokens: number | null;
 };
+
+export type RunTraceSummary = {
+  runId: string;
+  modelId: string | null;
+  modelLabel: string | null;
+  status: RunStatus;
+  error: string | null;
+  stepCount: number;
+  durationMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  retryCount: number;
+  retryOfRunId: string | null;
+};
+
+export type RunTraceSpanKind = "compaction" | "step" | "tool";
+export type RunTraceSpanStatus = "running" | "awaiting_approval" | "completed" | "failed" | "stopped" | "approved" | "rejected";
+export type RunTraceSpan = {
+  id: number;
+  kind: RunTraceSpanKind;
+  status: RunTraceSpanStatus;
+  startedAt: string;
+  durationMs: number | null;
+  stepIndex: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  finishReason: string | null;
+  toolCallId: string | null;
+  toolName: string | null;
+  approvalWaitMs: number | null;
+  error: string | null;
+};
+
+export type RunTraceAttempt = RunTraceSummary & { spans: RunTraceSpan[] };
+export type RunTraceDetail = { summary: RunTraceSummary; spans: RunTraceSpan[]; priorAttempts: RunTraceAttempt[] };
 
 export type RunEvent = { runId: string; seq: number; chunk: UIMessageChunk };
 
@@ -167,6 +228,7 @@ export type ConversationSnapshot = {
   inheritedAssistantMessageIds: string[];
   activeRun: Run | null;
   lastRun: Run | null;
+  runTraces: RunTraceSummary[];
   lastSeq: number;
   prefix: RunEvent[];
   compactionCheckpoints: CompactionCheckpoint[];

@@ -81,7 +81,7 @@ test("IME Enter preserves composition and Stop keeps the streamed prefix", async
   await composer.press("Enter");
   await expect(page.getByText(/前缀。/)).toBeVisible();
   await page.getByRole("button", { name: "停止" }).click();
-  await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试", exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByText(/前缀。/)).toBeVisible();
   await expect(page.getByText(/已收到：/)).toHaveCount(0);

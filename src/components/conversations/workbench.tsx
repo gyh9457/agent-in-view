@@ -18,13 +18,16 @@ import {
   newConversationDraftKey, useAttachmentDraft, useWorkbench,
 } from "./ui-state";
 import { Button } from "@/components/ui/button";
-import { isAttachmentPart, maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
+import { isAttachmentPart, maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot, type RunTraceSummary } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
-import { api, artifactKey, conversationKey, conversationListKey } from "./api";
+import { api, artifactKey, conversationKey, conversationListKey, runTraceKey } from "./api";
 import { Composer, type ComposerSubmission } from "./composer";
 import { ConversationTransport } from "./chat-transport";
 import { AttachmentCard } from "./attachment-preview";
 import { AttachmentInput } from "./attachment-input";
+import { useModelCatalog } from "./model-picker";
+import { RunTrace } from "./run-trace";
+
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
   return <Shell conversationId={id}>{id ? <SavedConversation key={id} id={id} configurationHint={configurationHint} /> : <NewConversation configurationHint={configurationHint} />}</Shell>;
@@ -33,9 +36,14 @@ export function Workbench({ id, configurationHint }: { id?: string; configuratio
 function NewConversation({ configurationHint }: { configurationHint?: string }) {
   const router = useRouter();
   const client = useQueryClient();
+  const catalog = useModelCatalog();
+  const [selection, setSelection] = useState<string | null>(null);
+  const modelId = selection ?? catalog.data?.defaultModelId ?? null;
+  const model = catalog.data?.models.find(({ id }) => id === modelId);
   const create = useMutation({
     mutationFn: ({ text, attachments }: ComposerSubmission) => api<Conversation>("/api/conversations", "POST", {
       firstMessage: text,
+      modelId: modelId ?? undefined,
       attachmentIds: attachments.map(({ id }) => id),
     }),
     onSuccess: ({ id }, { onAccepted }) => {
@@ -46,8 +54,10 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
   });
   return <main className="new-conversation">
     <h1>新会话</h1>
-    <Composer draftKey={newConversationDraftKey} send={create.mutate} busy={create.isPending || create.isSuccess} />
-    {create.isError ? <p role="alert">{create.error.message}</p> : configurationHint && <p role="status">{configurationHint}</p>}
+    <Composer draftKey={newConversationDraftKey} send={create.mutate} busy={create.isPending || create.isSuccess}
+      modelPicker={{ models: catalog.data?.models ?? [], modelId, model, onChange: setSelection, disabled: create.isPending || create.isSuccess }} />
+    {(create.error || catalog.error) ? <p role="alert">{(create.error ?? catalog.error)?.message}</p>
+      : configurationHint && <p role="status">{configurationHint}</p>}
   </main>;
 }
 
@@ -84,6 +94,28 @@ function ContextIndicator({ usage }: { usage: ContextUsage }) {
 function ConversationChat({ id, snapshot, configurationHint }: { id: string; snapshot: ConversationSnapshot; configurationHint?: string }) {
   const client = useQueryClient();
   const router = useRouter();
+  const catalog = useModelCatalog();
+  const switchModel = useMutation({
+    mutationFn: (modelId: string) => api<Conversation>("/api/conversations/" + id, "PATCH", { modelId }),
+    onSuccess: async (conversation) => {
+      await client.cancelQueries({ queryKey: conversationKey(id) });
+      client.setQueryData<ConversationSnapshot>(conversationKey(id), (current) => {
+        if (!current || current.conversation.modelId === conversation.modelId) return current;
+        const profile = catalog.data?.models.find(({ id }) => id === conversation.modelId);
+        return {
+          ...current,
+          conversation: { ...current.conversation, modelId: conversation.modelId },
+          contextUsage: { ...current.contextUsage, contextWindow: profile?.contextWindow ?? current.contextUsage.contextWindow, calibrated: false },
+        };
+      });
+      void client.invalidateQueries({ queryKey: conversationListKey });
+      await client.invalidateQueries({ queryKey: conversationKey(id) });
+    },
+  });
+  const modelId = (switchModel.isPending ? switchModel.variables : snapshot.conversation.modelId) ?? catalog.data?.defaultModelId ?? null;
+  const model = catalog.data?.models.find(({ id }) => id === modelId);
+  const modelUnavailable = Boolean(snapshot.conversation.modelId && catalog.data && !model);
+  const modelBlocked = switchModel.isPending || Boolean(snapshot.conversation.modelId && !model);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const editDraftKey = editing ? editMessageDraftKey(id, editing.id) : undefined;
   const { attachments: editAttachments } = useAttachmentDraft(editDraftKey);
@@ -146,6 +178,11 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         setLiveCompaction({ runId: transport.runId, event });
         if (event.status !== "started") void client.invalidateQueries({ queryKey: conversationKey(id) });
       }
+      if (part.type === "data-trace") {
+        const { runId } = part.data as RunTraceSummary;
+        const filter = { queryKey: runTraceKey(id, runId), type: "active" as const };
+        void client.cancelQueries(filter).then(() => client.invalidateQueries(filter));
+      }
       if (part.type === "data-approval") void client.invalidateQueries({ queryKey: conversationKey(id) });
       if (part.type === "data-artifact") {
         const { artifactId } = part.data as { artifactId: string };
@@ -193,7 +230,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     if (runId) await api("/api/conversations/" + id + "/stop", "POST", { runId });
   } });
   const retry = useMutation({
-    mutationFn: () => api("/api/conversations/" + id + "/retry", "POST"),
+    mutationFn: () => api("/api/conversations/" + id + "/retry", "POST", { modelId: model?.id }),
     onSuccess: async () => {
       clearError();
       await resumeStream();
@@ -201,6 +238,18 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     },
   });
   const busy = opening || status === "submitted" || status === "streaming" || retry.isPending;
+  const traceByRun = new Map((snapshot.runTraces ?? []).map((trace) => [trace.runId, trace]));
+  const messageIds = new Set(messages.map(({ id }) => id));
+  for (const message of messages) {
+    const part = message.parts.find((part) => part.type === "data-trace");
+    if (part && "data" in part) {
+      const trace = part.data as RunTraceSummary;
+      traceByRun.set(trace.runId, trace);
+    }
+  }
+  const contextUsage = switchModel.isPending && model
+    ? { ...snapshot.contextUsage, contextWindow: model.contextWindow, calibrated: false }
+    : snapshot.contextUsage;
   const compaction = liveCompaction && liveCompaction.runId === transport.runId
     ? liveCompaction.event
     : (!busy || snapshot.activeRun) && (!transport.runId || transport.runId === snapshot.lastRun?.id) ? snapshot.lastCompaction : null;
@@ -224,7 +273,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     });
     setLiveCompaction(undefined);
     scrollToBottom();
-    void sendMessage({ id: messageId, parts }).finally(() => {
+    void sendMessage({ id: messageId, parts }, { body: { modelId: model?.id } }).finally(() => {
       if (!accepted) setMessages((messages) => messages.filter(({ id }) => id !== messageId));
     });
   }
@@ -251,12 +300,13 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           const children = branchesByMessage.get(message.id);
           const inherited = inheritedAssistantMessageIds.has(message.id);
           const approvals = snapshot.approvals.filter(({ runId }) => runId === message.id);
+          const trace = traceByRun.get(message.id);
           return <Fragment key={message.id}><article data-role={message.role} className="chat-message">
             {inherited && message.parts.some(({ type }) => type === "data-artifact") &&
               <p className="message-provenance">历史回复沿用来源会话的版本描述</p>}
             {editDraftKey && editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
               event.preventDefault();
-              if (!branchBusy && canSubmitEdit) {
+              if (!branchBusy && canSubmitEdit && !modelBlocked) {
                 branch.mutate({
                   kind: "edit",
                   sourceMessageId: message.id,
@@ -267,7 +317,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
             }}>
               <AttachmentInput draftKey={editDraftKey} disabled={branchBusy} actions={<>
                 <Button type="button" disabled={branchBusy} onClick={() => { setEditing(null); branch.reset(); }}>取消</Button>
-                <Button type="submit" variant="primary" disabled={branchBusy || !canSubmitEdit}>发送为新分支</Button>
+                <Button type="submit" variant="primary" disabled={branchBusy || !canSubmitEdit || modelBlocked}>发送为新分支</Button>
               </>}>
                 <textarea aria-label="编辑消息" value={editing.text} disabled={branchBusy}
                   onChange={(event) => setEditing({ id: message.id, text: event.target.value })} maxLength={maxMessageLength} />
@@ -285,7 +335,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
                   editMessage(message);
                 }}>编辑</Button>}
               {message.role === "assistant" && savedMessageIds.has(message.id) && firstUser >= 0 && firstUser < index &&
-                <Button className="message-action" variant="ghost" disabled={branchBusy} onClick={() => {
+                <Button className="message-action" variant="ghost" disabled={branchBusy || modelBlocked} onClick={() => {
                   branch.mutate({ kind: "regenerate", sourceMessageId: message.id });
                 }}>重新生成</Button>}
             </>}
@@ -294,6 +344,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
               <summary>{children.length} 个分支</summary>
               <ul>{children.map((child) => <li key={child.id}><Link href={"/c/" + child.id}>{child.title}</Link></li>)}</ul>
             </details>}
+            {trace && <RunTrace conversationId={id} summary={trace} />}
           </article>
           {checkpoint?.boundaryMessageId === message.id && <details key={checkpoint.id} className="compaction-boundary">
             <summary>已压缩前 {checkpoint.coveredMessageCount} 条消息</summary>
@@ -301,10 +352,16 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           </details>}
           </Fragment>;
         })}
+        {(() => {
+          const superseded = new Set([...traceByRun.values()].map(({ retryOfRunId }) => retryOfRunId).filter((runId): runId is string => Boolean(runId)));
+          const tailRunId = snapshot.activeRun?.id ?? snapshot.lastRun?.id;
+          const orphan = tailRunId && !messageIds.has(tailRunId) && !superseded.has(tailRunId) ? traceByRun.get(tailRunId) : undefined;
+          return orphan ? <RunTrace key={orphan.runId} conversationId={id} summary={orphan} /> : null;
+        })()}
         {!busy && (error || snapshot.lastRun?.error || retry.error || stop.error) &&
           <p role="alert">{error?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message}</p>}
         {!busy && (snapshot.lastRun?.status === "failed" || snapshot.lastRun?.status === "stopped") &&
-          <Button onClick={() => retry.mutate()}>重试</Button>}
+          <Button disabled={modelBlocked || Boolean(snapshot.activeRun)} onClick={() => retry.mutate()}>重试</Button>}
         {!busy && error && <Button onClick={async () => {
           clearError();
           const latest = await client.fetchQuery({
@@ -320,10 +377,16 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     <div className="chat-footer">
       {showScroll && <Button onClick={scrollToBottom}><ArrowDown size={15} />回到底部</Button>}
       <div className="context-toolbar">
-        <ContextIndicator usage={snapshot.contextUsage} />
+        <ContextIndicator usage={contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer draftKey={conversationDraftKey(id)} busy={busy} send={send} stop={() => stop.mutate()} />
+      <Composer draftKey={conversationDraftKey(id)} busy={busy} blocked={modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
+        modelPicker={{
+          models: catalog.data?.models ?? [], modelId, model, unavailable: modelUnavailable, onChange: switchModel.mutate,
+          disabled: busy || Boolean(snapshot.activeRun) || switchModel.isPending,
+        }} />
+      {modelUnavailable && <p className="composer-model-warning" role="alert">此会话的模型已不可用，请切换到可用模型后发送或重试。</p>}
+      {(switchModel.error || catalog.error) && <p role="alert">{(switchModel.error ?? catalog.error)?.message}</p>}
       {!busy && configurationHint && <p role="status">{configurationHint}</p>}
     </div>
     </main></Panel>

@@ -6,7 +6,7 @@ const registry = globalThis as typeof globalThis & { conversationServices?: Map<
 
 export function getService() {
   const filename = process.env.AGENT_IN_VIEW_DB || "data/agent-in-view.db";
-  const services = registry.conversationServices ??= new Map();
+  const services = registry.conversationServices ??= new Map<string, RunService>();
   let service = services.get(filename);
   if (!service) {
     service = new RunService(createStore(openConversationDatabase(filename)));

@@ -5,7 +5,11 @@ import { approvalFingerprint, type ApprovalResult, type DecisionInput, type Run 
 import { RequestError } from "./http";
 import { approvals, approvalReceipts, artifacts, artifactVersions, libraryItems, runs } from "./schema";
 
-export function createApprovalStore(db: BetterSQLite3Database) {
+import { settleApprovalSpan, updateTraceSpan } from "./trace-store";
+
+type Transaction = Parameters<Parameters<BetterSQLite3Database["transaction"]>[0]>[0];
+
+export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent: (tx: Transaction, runId: string) => void) {
   function listLibrary(query: string, limit?: number) {
     const keyword = query.toLowerCase();
     const byKeyword = db.select().from(libraryItems).where(or(
@@ -21,7 +25,7 @@ export function createApprovalStore(db: BetterSQLite3Database) {
       return db.select().from(approvals).where(eq(approvals.conversationId, conversationId))
         .orderBy(desc(sql`rowid`)).all();
     },
-    requestDelete(run: Run, toolCallId: string, libraryItemId: string) {
+    requestDelete(run: Run, toolCallId: string, libraryItemId: string, spanId: number) {
       return db.transaction((tx) => {
         const item = tx.select().from(libraryItems).where(eq(libraryItems.id, libraryItemId)).get();
         if (!item) throw new RequestError(404, "找不到要删除的资料库条目。");
@@ -31,6 +35,7 @@ export function createApprovalStore(db: BetterSQLite3Database) {
           libraryItemTitle: item.title, createdAt: new Date().toISOString(),
         }).returning().get();
         tx.update(runs).set({ status: "awaiting_approval" }).where(eq(runs.id, run.id)).run();
+        if (updateTraceSpan(tx, run.id, spanId, { status: "awaiting_approval" })) appendTraceEvent(tx, run.id);
         return requested;
       }, { behavior: "immediate" });
     },
@@ -86,11 +91,15 @@ export function createApprovalStore(db: BetterSQLite3Database) {
           if (run?.status !== "awaiting_approval") throw new RequestError(409, "此轮次已不再等待审批。");
           const status = decision === "approve" ? "approved" : "rejected";
           if (status === "approved") tx.delete(libraryItems).where(eq(libraryItems.id, approval.libraryItemId)).run();
-          tx.update(approvals).set({ status, decidedAt: new Date().toISOString() }).where(eq(approvals.id, approvalId)).run();
+          const decidedAt = new Date().toISOString();
+          tx.update(approvals).set({ status, decidedAt }).where(eq(approvals.id, approvalId)).run();
           const pending = tx.select({ id: approvals.id }).from(approvals).where(and(
             eq(approvals.runId, run.id), eq(approvals.kind, "tool_action"), eq(approvals.status, "pending"),
           )).get();
           if (!pending) tx.update(runs).set({ status: "running" }).where(eq(runs.id, run.id)).run();
+          if (settleApprovalSpan(tx, run.id, approval.toolCallId, status, approval.createdAt, decidedAt)) {
+            appendTraceEvent(tx, run.id);
+          }
           return record({ status, libraryItemId: approval.libraryItemId });
         }
         if (!approval.artifactId || version === undefined || contentHash === undefined) {

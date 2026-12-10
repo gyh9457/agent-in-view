@@ -1,12 +1,17 @@
-import { convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse, readUIMessageStream, stepCountIs, streamText, type LanguageModel, type UIMessage, type UIMessageChunk } from "ai";
+import { convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse, readUIMessageStream, stepCountIs, streamText, type UIMessage, type UIMessageChunk } from "ai";
 import { deleteLibraryItemInput, isAttachmentPart, type ConversationSnapshot, type DecisionInput, type Run, type RunEvent } from "./contracts";
 import { conversationSystem, modelStepTimeout, prepareContext, readContext } from "./compaction";
 import { estimatedInput, type InputTokenCalibration } from "./context-budget";
 import { expandAttachments } from "./attachment-context";
-import { isVisionRequestError, modelSupportsVision, visionUnsupported } from "./model";
+import { type getModel, isVisionRequestError, visionUnsupported } from "./model";
 import { conversationTools } from "./tools";
+import { defaultModelSupportsVision, type ModelProfile } from "./model-profiles";
 import { RequestError } from "./http";
+import { observeModelSteps } from "./trace-model";
+import type { TraceResult, TraceStart } from "./trace-store";
 import type { ConversationStore } from "./store";
+
+type RunModel = Awaited<ReturnType<typeof getModel>>;
 
 type ActiveRun = { abort: AbortController; listeners: Set<() => void> };
 
@@ -31,13 +36,13 @@ export class RunService {
 
   constructor(readonly store: ConversationStore) {}
 
-  launch(run: Run, model: LanguageModel) {
+  launch(run: Run, model: RunModel | Promise<RunModel>, profile?: ModelProfile) {
     const state = { abort: new AbortController(), listeners: new Set<() => void>() };
     this.active.set(run.id, state);
-    void this.execute(run, model, state);
+    void this.execute(run, model, state, profile);
   }
 
-  private async execute(run: Run, model: LanguageModel, state: ActiveRun) {
+  private async execute(run: Run, model: RunModel | Promise<RunModel>, state: ActiveRun, profile?: ModelProfile) {
     const { abort } = state;
     let status: "completed" | "stopped" | "failed" = "completed";
     let error: string | null = null;
@@ -47,28 +52,43 @@ export class RunService {
       this.store.append(run.id, chunk);
       this.wake(state);
     };
+    const startTrace = (input: TraceStart) => {
+      abort.signal.throwIfAborted();
+      const span = this.store.startTrace(run.id, input);
+      this.wake(state);
+      return span;
+    };
+    const updateTrace = (spanId: number, result: TraceResult) => {
+      this.store.updateTrace(run.id, spanId, result);
+      this.wake(state);
+    };
     try {
       publish({ type: "start", messageId: run.id });
-      const { history, system, checkpoint, text } = await prepareContext(this.store, run, abort.signal,
-        (data) => publish({ type: "data-compaction", data, transient: true }), () => this.wake(state));
+      const [{ history, system, checkpoint, text }, languageModel] = await Promise.all([
+        prepareContext(this.store, run, abort.signal,
+          (data) => publish({ type: "data-compaction", data, transient: true }), () => this.wake(state), profile),
+        model,
+      ]);
       const attachments = await expandAttachments(this.store.attachments, history, text, abort.signal);
       hasImageInput = [...attachments.values()].some(({ type }) => type === "file");
-      if (hasImageInput && !modelSupportsVision()) {
+      if (hasImageInput && !(run.modelSupportsVision ?? defaultModelSupportsVision())) {
         status = "failed";
         error = visionUnsupported;
         return;
       }
+      const tracedModel = observeModelSteps(languageModel, (input) => startTrace(input).id, updateTrace);
       let steps = 0;
       let resumedAfterApproval = false;
       let pendingHistory = history;
       while ((steps < 10 || resumedAfterApproval) && !abort.signal.aborted) {
         const budget = Math.max(1, 10 - steps);
-        const prompt = resumedAfterApproval ? conversationSystem(this.store, run.conversationId, checkpoint, run.retry) : system;
+        const prompt = resumedAfterApproval ? conversationSystem(this.store, run.conversationId, checkpoint, run.retry, run.modelContextWindow ?? undefined) : system;
         const firstRequest = steps === 0;
         resumedAfterApproval = false;
         const resolved = new Set(this.store.getToolApprovals(run.id).map(({ id }) => id));
+        const tools = new Map<string, number>();
         const result = streamText({
-          model,
+          model: tracedModel,
           tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
           system: prompt,
           messages: await convertToModelMessages(pendingHistory, {
@@ -80,6 +100,20 @@ export class RunService {
           timeout: { stepMs: modelStepTimeout },
           maxRetries: 0,
           onError: () => {},
+          experimental_onToolCallStart: ({ toolCall: { toolCallId, toolName } }) => {
+            tools.set(toolCallId, startTrace({ kind: "tool", toolCallId, toolName }).id);
+          },
+          experimental_onToolCallFinish: ({ toolCall: { toolCallId }, success, durationMs, output }) => {
+            const span = tools.get(toolCallId);
+            if (span === undefined) return;
+            const conflict = success && typeof output === "object" && output !== null &&
+              "status" in output && output.status === "version_conflict";
+            updateTrace(span, {
+              status: success && !conflict ? "completed" : "failed", durationMs: Math.round(durationMs),
+              error: conflict ? "产物版本已变更。" : success ? null : "工具调用失败。",
+            });
+            tools.delete(toolCallId);
+          },
           onStepFinish: firstRequest ? ({ stepNumber, usage: stepUsage }) => {
             if (stepNumber === 0 && stepUsage.inputTokens !== undefined) {
               usage = { inputTokens: stepUsage.inputTokens, estimatedInputTokens: estimatedInput(prompt, history, attachments) };
@@ -102,12 +136,18 @@ export class RunService {
           if (chunk.type === "error") throw streamError ?? new Error(chunk.errorText);
           if (chunk.type === "start-step") steps++;
           publish(chunk);
+          if (chunk.type === "tool-input-error") {
+            const span = startTrace({ kind: "tool", toolCallId: chunk.toolCallId, toolName: chunk.toolName });
+            updateTrace(span.id, { status: "failed", error: "工具参数无效。" });
+          }
           if (chunk.type === "tool-input-available" && chunk.toolName === "deleteLibraryItem") {
+            const span = startTrace({ kind: "tool", toolCallId: chunk.toolCallId, toolName: chunk.toolName });
             try {
               const { libraryItemId } = deleteLibraryItemInput.parse(chunk.input);
-              const approval = this.store.requestDelete(run, chunk.toolCallId, libraryItemId);
+              const approval = this.store.requestDelete(run, chunk.toolCallId, libraryItemId, span.id);
               publish({ type: "data-approval", data: { approvalId: approval.id } });
             } catch (error) {
+              updateTrace(span.id, { status: "failed", error: "无法请求审批。" });
               publish({ type: "tool-output-error", toolCallId: chunk.toolCallId, errorText: error instanceof Error ? error.message : "无法请求审批。" });
               throw error;
             }

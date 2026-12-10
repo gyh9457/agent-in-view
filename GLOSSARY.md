@@ -43,3 +43,11 @@ _Avoid_：Summary Snapshot、Memory Node、Compaction Record
 **附件（Attachment）**：
 由用户上传并附着在 **会话** 用户消息上的不可变只读输入文件（图片或纯文本/代码），用于向模型补充上下文并在 **分支会话** 中安全复用，与 Agent 生成且可迭代编辑的 **产物** 区分。
 _Avoid_：File、Upload、Media、Asset
+
+**模型配置（Model Profile）**：
+服务端声明的单个可用模型选项，定义其显示名称、上游模型标识、连接配置以及上下文窗口、视觉输入等能力边界，供 **会话** 选用并在 **执行轮次** 启动时固化。
+_Avoid_：Provider、Endpoint、ModelConfig
+
+**执行轨迹（Run Trace）**：
+某次 **执行轮次** 的持久化观测记录，按时间顺序记录前置 **上下文压缩**、模型推理步、工具调用、**审批**等待及显式重试关联的耗时、Token 用量与结果状态。
+_Avoid_：Telemetry、Span Log、Audit Log

@@ -40,6 +40,14 @@ export function openConversationDatabase(filename: string) {
       status TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, error TEXT, retry INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS runs_conversation ON runs(conversation_id);
+    CREATE TABLE IF NOT EXISTS run_trace_spans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL,
+      duration_ms INTEGER, step_index INTEGER, input_tokens INTEGER, output_tokens INTEGER, finish_reason TEXT,
+      tool_call_id TEXT, tool_name TEXT, approval_wait_ms INTEGER, error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS run_trace_spans_run_id_id ON run_trace_spans(run_id, id);
     CREATE TABLE IF NOT EXISTS compaction_checkpoints (
       id TEXT PRIMARY KEY NOT NULL,
       conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -85,20 +93,36 @@ export function openConversationDatabase(filename: string) {
     );
     `);
     const columns = sqlite.pragma("table_info('conversations')") as { name: string }[];
-    const branchColumns = {
+    const conversationColumns = {
+      model_id: "TEXT",
       parent_conversation_id: "TEXT REFERENCES conversations(id) ON DELETE SET NULL",
       branch_source_message_id: "TEXT",
       branch_kind: "TEXT",
     };
-    for (const [name, definition] of Object.entries(branchColumns)) {
+    for (const [name, definition] of Object.entries(conversationColumns)) {
       if (!columns.some((column) => column.name === name)) {
         sqlite.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${definition}`);
       }
     }
     const runColumns = sqlite.pragma("table_info('runs')") as { name: string }[];
-    for (const name of ["input_tokens", "estimated_input_tokens"]) {
+    const runDefinitions = {
+      step_count: "INTEGER NOT NULL DEFAULT 0",
+      retry_count: "INTEGER NOT NULL DEFAULT 0",
+      calibration_input_tokens: "INTEGER",
+      input_tokens: "INTEGER",
+      estimated_input_tokens: "INTEGER",
+      model_id: "TEXT",
+      model_label: "TEXT",
+      model_context_window: "INTEGER",
+      model_supports_vision: "INTEGER",
+      retry_of_run_id: "TEXT REFERENCES runs(id)",
+      completed_at: "TEXT",
+      duration_ms: "INTEGER",
+      output_tokens: "INTEGER",
+    };
+    for (const [name, definition] of Object.entries(runDefinitions)) {
       if (!runColumns.some((column) => column.name === name)) {
-        sqlite.exec(`ALTER TABLE runs ADD COLUMN ${name} INTEGER`);
+        sqlite.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
       }
     }
     sqlite.exec("CREATE INDEX IF NOT EXISTS conversations_parent ON conversations(parent_conversation_id)");

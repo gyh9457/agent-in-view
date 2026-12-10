@@ -296,7 +296,9 @@ test("reports invalid sources even when a model is unavailable and creates no br
   );
   expect((await regenerate("missing")).status).toBe(404);
   expect((await regenerate(parent.messages[0].id)).status).toBe(400);
-  expect((await regenerate(parent.messages[1].id)).status).toBe(503);
+  const unavailable = await regenerate(parent.messages[1].id);
+  expect(unavailable.status).toBe(400);
+  expect(await unavailable.json()).toMatchObject({ error: expect.stringContaining("切换") });
   expect((await recover(parent.conversation.id)).branches).toEqual([]);
 });
 
