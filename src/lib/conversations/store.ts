@@ -3,12 +3,14 @@ import type Database from "better-sqlite3";
 import { and, asc, desc, eq, gt, lt, lte, isNotNull, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { UIMessage, UIMessageChunk } from "ai";
-import type { AttachmentPart, BranchInput, CompactionCheckpoint, CompactionEvent, Run, RunStatus } from "./contracts";
+import type { AttachmentPart, BranchInput, CompactionCheckpoint, CompactionEvent, ModelProfileMetadata, Run, RunStatus } from "./contracts";
 import { createApprovalStore } from "./approval-store";
 import { createArtifactStore } from "./artifact-store";
 import { attachmentReference, createAttachmentStore } from "./attachment-store";
 import { RequestError } from "./http";
+import type { ModelProfile } from "./model-profiles";
 import { estimateTokens, type InputTokenCalibration } from "./context-budget";
+import { closeOpenSpans, elapsed, readTrace, startTraceSpan, traceSummary, updateTraceSpan, type TraceResult, type TraceStart } from "./trace-store";
 import { approvals, compactionCheckpoints, conversations, messages, runs, runEvents } from "./schema";
 
 function conversationTitle(text: string) {
@@ -69,16 +71,21 @@ export function createStore(sqlite: Database.Database) {
     tx.insert(messages).values({ id: messageId, conversationId: id, message: { id: messageId, role: "user", parts } }).run();
   }
 
-  function startRun(tx: Transaction, id: string, retry = false) {
+  function startRun(tx: Transaction, id: string, profile?: ModelProfileMetadata, prior?: typeof runs.$inferSelect) {
     const runId = randomUUID();
     const now = new Date().toISOString();
-    const update = tx.update(conversations).set({ activeRunId: runId, updatedAt: now })
+    const update = tx.update(conversations).set({ activeRunId: runId, updatedAt: now, modelId: profile?.id })
       .where(and(eq(conversations.id, id), isNull(conversations.activeRunId))).run();
     if (update.changes === 0) {
       getConversation(id);
       throw new RequestError(409, "此会话已有执行中的轮次。");
     }
-    return tx.insert(runs).values({ id: runId, conversationId: id, status: "running", retry, createdAt: now }).returning().get();
+    return tx.insert(runs).values({
+      id: runId, conversationId: id, status: "running", retry: Boolean(prior), createdAt: now,
+      retryOfRunId: prior?.id, retryCount: prior ? prior.retryCount + 1 : 0,
+      modelId: profile?.id, modelLabel: profile?.label, modelContextWindow: profile?.contextWindow,
+      modelSupportsVision: profile?.supportsVision,
+    }).returning().get();
   }
 
   function events(runId: string, afterSeq: number) {
@@ -92,13 +99,18 @@ export function createStore(sqlite: Database.Database) {
     return tx.insert(runEvents).values({ runId, seq: lastSeq, chunk }).returning().get();
   }
 
+  function appendTraceEvent(tx: Transaction, runId: string) {
+    const run = tx.select().from(runs).where(eq(runs.id, runId)).get();
+    if (run) appendEvent(tx, runId, { type: "data-trace", data: traceSummary(run), transient: true });
+  }
+
   function checkpoints(id: string) {
     return db.select().from(compactionCheckpoints).where(eq(compactionCheckpoints.conversationId, id))
       .orderBy(asc(compactionCheckpoints.boundaryPosition)).all();
   }
 
   const { inheritArtifacts, ...artifactStore } = createArtifactStore(db);
-  const approvalStore = createApprovalStore(db);
+  const approvalStore = createApprovalStore(db, appendTraceEvent);
   return {
     ...approvalStore,
     ...artifactStore,
@@ -107,28 +119,26 @@ export function createStore(sqlite: Database.Database) {
     list() {
       return db.select().from(conversations).orderBy(desc(conversations.updatedAt), desc(conversations.id)).all();
     },
-    create(firstMessage: string, attachments: AttachmentPart[] = []) {
+    create(firstMessage: string, attachments: AttachmentPart[] = [], profile?: ModelProfileMetadata) {
       return db.transaction((tx) => {
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: conversationTitle(firstMessage || attachments[0]?.data.filename || ""), createdAt: now, updatedAt: now,
+          id, modelId: profile?.id, title: conversationTitle(firstMessage || attachments[0]?.data.filename || ""), createdAt: now, updatedAt: now,
         }).returning().get();
         addUserMessage(tx, id, firstMessage, undefined, attachments);
-        const run = startRun(tx, id);
+        const run = startRun(tx, id, profile);
         return { conversation: { ...conversation, activeRunId: run.id }, run };
       }, { behavior: "immediate" });
     },
-    validateBranch(parentId: string, input: BranchInput) {
-      readBranchSource(parentId, input);
-    },
-    branch(parentId: string, input: BranchInput) {
+    branch(parentId: string, input: BranchInput, resolveProfile?: (modelId: string | null) => ModelProfile) {
       return db.transaction((tx) => {
         const { parent, source, prefix, attachments } = readBranchSource(parentId, input);
+        const profile = resolveProfile?.(input.modelId ?? parent.modelId);
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: input.kind === "edit" ? conversationTitle(input.text || attachments[0]?.data.filename || "") : parent.title,
+          id, modelId: profile?.id ?? parent.modelId, title: input.kind === "edit" ? conversationTitle(input.text || attachments[0]?.data.filename || "") : parent.title,
           createdAt: now, updatedAt: now,
           parentConversationId: parentId, branchSourceMessageId: source.id, branchKind: input.kind,
         }).returning().get();
@@ -149,7 +159,7 @@ export function createStore(sqlite: Database.Database) {
           if (value.id === inherited?.boundaryMessageId) boundary = copy;
         }
         if (input.kind === "edit") addUserMessage(tx, id, input.text, undefined, attachments);
-        const run = startRun(tx, id);
+        const run = startRun(tx, id, profile);
         if (inherited && boundary) {
           let summary = inherited.summary;
           for (const [sourceId, copyId] of copies) summary = summary.replaceAll(sourceId, copyId);
@@ -160,20 +170,22 @@ export function createStore(sqlite: Database.Database) {
             summary, summaryTokens: estimateTokens(summary), previousCheckpointId: null,
           }).run();
         }
-        return { conversation: { ...conversation, activeRunId: run.id }, run };
+        return { conversation: { ...conversation, activeRunId: run.id }, run, profile };
       }, { behavior: "immediate" });
     },
     getRun,
     getConversation,
-    begin(id: string, text?: string, messageId?: string, attachments: AttachmentPart[] = []) {
+    begin(id: string, text?: string, messageId?: string, attachments: AttachmentPart[] = [], profile?: ModelProfileMetadata) {
       return db.transaction((tx) => {
+        let prior: typeof runs.$inferSelect | undefined;
         if (text === undefined) {
           const last = tx.select().from(runs).where(eq(runs.conversationId, id)).orderBy(desc(sql`rowid`)).get();
           if (last?.status !== "failed" && last?.status !== "stopped") {
             throw new RequestError(409, "此会话没有可重试的执行轮次。");
           }
+          prior = last;
         }
-        const run = startRun(tx, id, text === undefined);
+        const run = startRun(tx, id, profile, prior);
         if (text !== undefined) addUserMessage(tx, id, text, messageId, attachments);
         return run;
       }, { behavior: "immediate" });
@@ -181,7 +193,24 @@ export function createStore(sqlite: Database.Database) {
     append(runId: string, chunk: UIMessageChunk) {
       return db.transaction((tx) => appendEvent(tx, runId, chunk), { behavior: "immediate" });
     },
-    completeCompaction(run: Run, checkpoint: Omit<CompactionCheckpoint, "id" | "conversationId" | "runId" | "createdAt">) {
+    startTrace(runId: string, input: TraceStart) {
+      return db.transaction((tx) => {
+        const span = startTraceSpan(tx, runId, input);
+        appendTraceEvent(tx, runId);
+        return span;
+      }, { behavior: "immediate" });
+    },
+    updateTrace(runId: string, spanId: number, result: TraceResult) {
+      db.transaction((tx) => {
+        if (updateTraceSpan(tx, runId, spanId, result)) appendTraceEvent(tx, runId);
+      }, { behavior: "immediate" });
+    },
+    trace(id: string, runId: string) {
+      return db.transaction((tx) => readTrace(tx, id, runId));
+    },
+    completeCompaction(run: Run, checkpoint: Omit<CompactionCheckpoint, "id" | "conversationId" | "runId" | "createdAt">,
+      trace?: { spanId: number; result: TraceResult },
+    ) {
       return db.transaction((tx) => {
         const { summary, ...boundary } = checkpoint;
         const metadata = {
@@ -192,6 +221,7 @@ export function createStore(sqlite: Database.Database) {
         tx.insert(compactionCheckpoints).values(saved).run();
         const data: CompactionEvent = { status: "completed", checkpoint: metadata };
         appendEvent(tx, run.id, { type: "data-compaction", data, transient: true });
+        if (trace && updateTraceSpan(tx, run.id, trace.spanId, trace.result)) appendTraceEvent(tx, run.id);
         return saved;
       }, { behavior: "immediate" });
     },
@@ -202,13 +232,20 @@ export function createStore(sqlite: Database.Database) {
         const update = tx.update(conversations).set({ activeRunId: null })
           .where(and(eq(conversations.id, run.conversationId), eq(conversations.activeRunId, run.id))).run();
         if (!update.changes) return;
-        tx.update(approvals).set({ status: "cancelled", decidedAt: new Date().toISOString() }).where(and(
+        const completedAt = new Date().toISOString();
+        closeOpenSpans(tx, run.id, completedAt, status === "stopped", error);
+        tx.update(approvals).set({ status: "cancelled", decidedAt: completedAt }).where(and(
           eq(approvals.runId, run.id), eq(approvals.kind, "tool_action"), eq(approvals.status, "pending"),
         )).run();
         if (message?.parts.length) {
           tx.insert(messages).values({ id: message.id, conversationId: run.conversationId, message }).run();
         }
-        tx.update(runs).set({ status, error, ...usage }).where(eq(runs.id, run.id)).run();
+        tx.update(runs).set({
+          status, error, completedAt, durationMs: elapsed(run.createdAt, completedAt),
+          calibrationInputTokens: usage?.inputTokens, estimatedInputTokens: usage?.estimatedInputTokens,
+          inputTokens: usage ? sql`coalesce(${runs.inputTokens}, ${usage.inputTokens})` : undefined,
+        }).where(eq(runs.id, run.id)).run();
+        appendTraceEvent(tx, run.id);
         appendEvent(tx, run.id, { type: "finish" });
       }, { behavior: "immediate" });
     },
@@ -219,17 +256,22 @@ export function createStore(sqlite: Database.Database) {
         .where(and(eq(messages.conversationId, id), gt(messages.position, afterPosition)))
         .orderBy(asc(messages.position)).all();
     },
-    contextCalibration(id: string, checkpointRunId?: string) {
-      return db.select({ inputTokens: runs.inputTokens, estimatedInputTokens: runs.estimatedInputTokens })
+    contextCalibration(id: string, modelId: string | null, checkpointRunId?: string) {
+      return db.select({
+        inputTokens: sql<number | null>`coalesce(${runs.calibrationInputTokens}, ${runs.inputTokens})`,
+        estimatedInputTokens: runs.estimatedInputTokens,
+      })
         .from(runs).where(and(
-          eq(runs.conversationId, id), eq(runs.status, "completed"), isNotNull(runs.inputTokens),
+          eq(runs.conversationId, id), eq(runs.status, "completed"), isNotNull(runs.estimatedInputTokens),
+          modelId === null ? isNull(runs.modelId) : eq(runs.modelId, modelId),
           checkpointRunId ? sql`rowid >= (SELECT rowid FROM ${runs} WHERE id = ${checkpointRunId})` : undefined,
         )).orderBy(desc(sql`rowid`)).get();
     },
     recover(id: string) {
       return db.transaction((tx) => {
         const conversation = getConversation(id);
-        const lastRun = tx.select().from(runs).where(eq(runs.conversationId, id)).orderBy(desc(sql`rowid`)).get() ?? null;
+        const historyRuns = tx.select().from(runs).where(eq(runs.conversationId, id)).orderBy(desc(sql`rowid`)).all();
+        const lastRun = historyRuns[0] ?? null;
         const activeRun = conversation.activeRunId && lastRun?.id === conversation.activeRunId ? lastRun : null;
         const compactionEvent = lastRun && tx.select({ chunk: runEvents.chunk }).from(runEvents)
           .where(and(eq(runEvents.runId, lastRun.id), sql`json_extract(${runEvents.chunk}, '$.type') = 'data-compaction'`))
@@ -252,7 +294,7 @@ export function createStore(sqlite: Database.Database) {
         }).from(conversations).where(eq(conversations.parentConversationId, id))
           .orderBy(asc(conversations.createdAt), asc(conversations.id)).all();
         return {
-          conversation, parentConversation, branches, activeRun, lastRun, lastSeq: lastRun?.lastSeq ?? 0,
+          conversation, parentConversation, branches, activeRun, lastRun, runTraces: historyRuns.map(traceSummary), lastSeq: lastRun?.lastSeq ?? 0,
           messages: history.map(({ value }) => value),
           compactionCheckpoints: checkpoints(id),
           lastCompaction: compaction?.status === "started" && !activeRun ? null : compaction,
@@ -263,9 +305,15 @@ export function createStore(sqlite: Database.Database) {
         };
       });
     },
-    rename(id: string, title: string) {
-      getConversation(id);
-      return db.update(conversations).set({ title, updatedAt: new Date().toISOString() }).where(eq(conversations.id, id)).returning().get();
+    update(id: string, input: { title?: string; modelId?: string }) {
+      return db.transaction((tx) => {
+        const conversation = getConversation(id);
+        if (input.modelId !== undefined && conversation.activeRunId) {
+          throw new RequestError(409, "执行轮次结束后才能切换模型。");
+        }
+        return tx.update(conversations).set({ ...input, updatedAt: new Date().toISOString() })
+          .where(eq(conversations.id, id)).returning().get();
+      }, { behavior: "immediate" });
     },
     remove(id: string) {
       db.transaction((tx) => {

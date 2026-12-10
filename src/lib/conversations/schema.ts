@@ -1,9 +1,10 @@
 import type { UIMessage, UIMessageChunk } from "ai";
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, AttachmentKind, BranchKind, RunStatus } from "./contracts";
+import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, AttachmentKind, BranchKind, RunStatus, RunTraceSpanKind, RunTraceSpanStatus } from "./contracts";
 
 export const conversations = sqliteTable("conversations", {
+  modelId: text("model_id"),
   id: text().primaryKey(),
   title: text().notNull(),
   activeRunId: text("active_run_id"),
@@ -37,11 +38,39 @@ export const runs = sqliteTable("runs", {
   status: text().$type<RunStatus>().notNull(),
   lastSeq: integer("last_seq").notNull().default(0),
   error: text(),
+  modelId: text("model_id"),
+  modelLabel: text("model_label"),
+  modelContextWindow: integer("model_context_window"),
+  modelSupportsVision: integer("model_supports_vision", { mode: "boolean" }),
+  retryOfRunId: text("retry_of_run_id").references((): AnySQLiteColumn => runs.id),
+  completedAt: text("completed_at"),
+  durationMs: integer("duration_ms"),
+  outputTokens: integer("output_tokens"),
+  stepCount: integer("step_count").notNull().default(0),
+  retryCount: integer("retry_count").notNull().default(0),
+  calibrationInputTokens: integer("calibration_input_tokens"),
   inputTokens: integer("input_tokens"),
   estimatedInputTokens: integer("estimated_input_tokens"),
   retry: integer({ mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at").notNull(),
 }, (table) => [index("runs_conversation").on(table.conversationId)]);
+
+export const runTraceSpans = sqliteTable("run_trace_spans", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+  kind: text().$type<RunTraceSpanKind>().notNull(),
+  status: text().$type<RunTraceSpanStatus>().notNull(),
+  startedAt: text("started_at").notNull(),
+  durationMs: integer("duration_ms"),
+  stepIndex: integer("step_index"),
+  inputTokens: integer("input_tokens"),
+  outputTokens: integer("output_tokens"),
+  finishReason: text("finish_reason"),
+  toolCallId: text("tool_call_id"),
+  toolName: text("tool_name"),
+  approvalWaitMs: integer("approval_wait_ms"),
+  error: text(),
+}, (table) => [index("run_trace_spans_run_id_id").on(table.runId, table.id)]);
 
 export const compactionCheckpoints = sqliteTable("compaction_checkpoints", {
   id: text().primaryKey(),

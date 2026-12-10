@@ -46,8 +46,9 @@ function inspectAttachments(prompt: Prompt) {
   return JSON.stringify(files);
 }
 
-export function createFakeModel() {
+export function createFakeModel(modelId = "test-vision") {
   return new MockLanguageModelV3({
+    modelId,
     async doGenerate({ prompt, abortSignal }) {
       const input = JSON.stringify(prompt);
       if (input.includes("historical attachments")) {
@@ -86,7 +87,7 @@ export function createFakeModel() {
       const system = systemMessage?.role === "system" ? systemMessage.content : "";
       const isRetry = system.includes("这是用户发起的重试");
       const calls: { name: string; input: object }[] = [];
-      const inputTokens = prompt.reduce((total, message) => total + (
+      const inputTokens = (modelId === "test-alternate" ? 23 : 0) + prompt.reduce((total, message) => total + (
         message.role === "system" ? estimateTokens(message.content) :
           4 + message.content.reduce((sum, part) => {
             if (part.type === "file" && part.mediaType.startsWith("image/")) return sum + imageAttachmentTokens;
@@ -95,6 +96,7 @@ export function createFakeModel() {
       ), 0);
       const usage = {
         ...finish.usage,
+        outputTokens: modelId === "test-alternate" ? { total: 3, text: 3, reasoning: 0 } : finish.usage.outputTokens,
         inputTokens: { ...finish.usage.inputTokens, total: inputTokens, noCache: inputTokens },
       };
 
@@ -163,7 +165,7 @@ export function createFakeModel() {
                 type: "tool-call", toolCallId: "call-" + prompt.length + "-" + index, toolName: call.name, input: JSON.stringify(call.input),
               }));
               controller.enqueue({ ...finish, usage, finishReason: { unified: "tool-calls", raw: "tool-calls" } });
-            } else if (text === "fail model request" || retryCase && artifact?.status === "version_conflict") {
+            } else if (text === "fail model request" && modelId !== "test-alternate" || retryCase && artifact?.status === "version_conflict") {
               controller.enqueue({ type: "error", error: new Error("Fixture model request failure") });
             } else {
               controller.enqueue({ type: "text-start", id: "reply" });

@@ -77,7 +77,14 @@ test("migrates existing conversations and keeps their branches after parent dele
         expect.objectContaining({ name: "created_at", type: "TEXT", notnull: 1 }),
       ]);
       expect(store.list()[0]).toMatchObject({ id: "parent", parentConversationId: null });
-      expect(store.recover("parent")).toMatchObject({ compactionCheckpoints: [], lastRun: { inputTokens: null } });
+      expect(store.recover("parent")).toMatchObject({
+        compactionCheckpoints: [],
+        conversation: { modelId: null },
+        lastRun: {
+          inputTokens: null, modelId: null, modelLabel: null,
+          retryOfRunId: null, completedAt: null, durationMs: null, outputTokens: null,
+        },
+      });
       expect(migrated.pragma("index_list('conversations')")).toContainEqual(expect.objectContaining({ name: "conversations_parent" }));
       const { conversation } = store.branch("parent", { kind: "edit", sourceMessageId: "question", text: "New question" });
       expect(store.recover(conversation.id).parentConversation).toEqual({ id: "parent", title: "Old conversation" });
