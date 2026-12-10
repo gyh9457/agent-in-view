@@ -13,7 +13,7 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import { ArtifactDrawer, ArtifactPanel } from "./artifact-panel";
 import { useCompactLayout } from "./media";
 import { ToolPart } from "./tool-part";
-import { useWorkbench } from "./ui-state";
+import { emptyAttachmentDraft, useWorkbench } from "./ui-state";
 import { Button } from "@/components/ui/button";
 import { isAttachmentPart, maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
@@ -21,6 +21,7 @@ import { api, artifactKey, conversationKey, conversationListKey } from "./api";
 import { Composer, type ComposerSubmission } from "./composer";
 import { ConversationTransport } from "./chat-transport";
 import { AttachmentCard } from "./attachment-preview";
+import { AttachmentInput, useAttachmentDraft } from "./attachment-input";
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
   return <Shell conversationId={id}>{id ? <SavedConversation key={id} id={id} configurationHint={configurationHint} /> : <NewConversation configurationHint={configurationHint} />}</Shell>;
@@ -81,6 +82,24 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const client = useQueryClient();
   const router = useRouter();
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const editDraftKey = editing ? `edit:${id}:${editing.id}` : "";
+  const { files: editFiles } = useAttachmentDraft(editDraftKey);
+  const readyEditFiles = editFiles.filter((file) => file.status === "ready");
+  const canSubmitEdit = readyEditFiles.length === editFiles.length && Boolean(editing?.text.trim() || readyEditFiles.length);
+
+  useEffect(() => {
+    if (editDraftKey) return () => {
+      useWorkbench.getState().updateAttachmentDraft(editDraftKey, () => emptyAttachmentDraft);
+    };
+  }, [editDraftKey]);
+
+  function editMessage(message: UIMessage) {
+    const files = message.parts.filter(isAttachmentPart).map(({ data }) => ({
+      key: data.id, filename: data.filename, status: "ready" as const, attachment: data,
+    }));
+    useWorkbench.getState().updateAttachmentDraft(`edit:${id}:${message.id}`, () => ({ files }));
+    setEditing({ id: message.id, text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") });
+  }
   const refresh = () => {
     void client.invalidateQueries({ queryKey: conversationKey(id) });
     void client.invalidateQueries({ queryKey: conversationListKey });
@@ -105,6 +124,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const branch = useMutation({
     mutationFn: (input: BranchInput) => api<Conversation>("/api/conversations/" + id + "/branch", "POST", input),
     onSuccess: (conversation) => {
+      setEditing(null);
       refresh();
       router.push("/c/" + conversation.id);
     },
@@ -234,16 +254,22 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
               <p className="message-provenance">历史回复沿用来源会话的版本描述</p>}
             {editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
               event.preventDefault();
-              if (!branchBusy && editing.text.trim()) {
-                branch.mutate({ kind: "edit", sourceMessageId: message.id, text: editing.text });
+              if (!branchBusy && canSubmitEdit) {
+                branch.mutate({
+                  kind: "edit",
+                  sourceMessageId: message.id,
+                  text: editing.text.trim(),
+                  attachmentIds: readyEditFiles.map(({ attachment }) => attachment.id),
+                });
               }
             }}>
-              <textarea aria-label="编辑消息" value={editing.text} disabled={branchBusy}
-                onChange={(event) => setEditing({ id: message.id, text: event.target.value })} maxLength={maxMessageLength} />
-              <div className="actions">
+              <AttachmentInput draftKey={editDraftKey} disabled={branchBusy} actions={<>
                 <Button type="button" disabled={branchBusy} onClick={() => { setEditing(null); branch.reset(); }}>取消</Button>
-                <Button type="submit" variant="primary" disabled={branchBusy || !editing.text.trim()}>发送为新分支</Button>
-              </div>
+                <Button type="submit" variant="primary" disabled={branchBusy || !canSubmitEdit}>发送为新分支</Button>
+              </>}>
+                <textarea aria-label="编辑消息" value={editing.text} disabled={branchBusy}
+                  onChange={(event) => setEditing({ id: message.id, text: event.target.value })} maxLength={maxMessageLength} />
+              </AttachmentInput>
             </form> : <>{message.parts.map((part, index) => {
               if (part.type === "text") return <div className="markdown" key={index}>
                 <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
@@ -254,7 +280,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
               {message.role === "user" && savedMessageIds.has(message.id) && <Button className="message-action" variant="ghost" disabled={branchBusy}
                 onClick={() => {
                   branch.reset();
-                  setEditing({ id: message.id, text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") });
+                  editMessage(message);
                 }}>编辑</Button>}
               {message.role === "assistant" && savedMessageIds.has(message.id) && firstUser >= 0 && firstUser < index &&
                 <Button className="message-action" variant="ghost" disabled={branchBusy} onClick={() => {

@@ -184,3 +184,116 @@ test("blocks sending pending or failed uploads and displays file validation erro
   await draft.getByRole("button", { name: "预览 notes-0.md" }).click();
   await expect(page.getByRole("dialog").getByRole("alert")).toHaveText("文件不可用，无法预览。");
 });
+
+test("reuses the original image reference and lightbox in a regenerated branch", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("branch image context");
+  await page.getByLabel("选择附件").setInputFiles(screenshot);
+  await expect(page.getByRole("list", { name: "待发送附件" }).getByText("已就绪")).toBeVisible();
+  await composer.press("Enter");
+  const messages = page.getByRole("region", { name: "会话消息" });
+  await expect(messages.locator('article[data-role="assistant"]')).toContainText("已收到：branch image context");
+  const image = messages.getByRole("button", { name: "预览 screenshot.png" });
+  const thumbnail = image.getByRole("img");
+  await expect(thumbnail).toBeVisible();
+  const source = await thumbnail.getAttribute("src");
+  const parent = page.url();
+
+  await expect(messages.getByRole("button", { name: "重新生成" })).toBeVisible();
+  await composer.fill("regenerate after image");
+  await composer.press("Enter");
+  const reply = messages.locator('article[data-role="assistant"]').filter({ hasText: "已收到：regenerate after image" });
+  await reply.getByRole("button", { name: "重新生成" }).click();
+  await expect(page).not.toHaveURL(parent);
+  await expect(page.getByRole("link", { name: "分支自 branch image context" })).toBeVisible();
+  await expect(thumbnail).toHaveAttribute("src", source!);
+  await image.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("img", { name: "screenshot.png" })).toHaveAttribute("src", source!);
+  await expect(dialog.getByRole("link", { name: "下载" })).toHaveAttribute("download", screenshot.name);
+  await expect(dialog.getByText("正在加载图片…")).toBeHidden();
+  await expect(dialog.getByRole("img", { name: "screenshot.png" })).toBeVisible();
+});
+
+test("edits historical attachments and sends an attachment-only branch without changing the parent", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("original attachments");
+  await page.getByLabel("选择附件").setInputFiles([notes, { ...notes, name: "retained.md" }]);
+  await expect(page.getByRole("list", { name: "待发送附件" }).getByText("已就绪")).toHaveCount(2);
+  await composer.press("Enter");
+
+  const userMessage = page.locator('article[data-role="user"]');
+  const edit = userMessage.getByRole("button", { name: "编辑", exact: true });
+  const draft = userMessage.getByRole("list", { name: "待发送附件" });
+  const dialog = page.getByRole("dialog");
+  await expect(edit).toBeVisible();
+  const parent = page.url();
+  await edit.click();
+  const text = userMessage.getByRole("textbox", { name: "编辑消息" });
+  await expect(text).toHaveValue("original attachments");
+  await draft.getByRole("button", { name: "预览 notes.md" }).click();
+  await expect.poll(() => dialog.locator("pre code").textContent()).toBe(notes.buffer.toString());
+  await dialog.getByRole("button", { name: "关闭预览" }).click();
+  await draft.getByRole("button", { name: "移除 notes.md" }).click();
+  await userMessage.getByRole("button", { name: "取消" }).click();
+
+  await edit.click();
+  await expect(draft.getByRole("button", { name: "预览 notes.md" })).toBeVisible();
+  await draft.getByRole("button", { name: "移除 notes.md" }).click();
+  await text.fill("");
+  const submit = userMessage.getByRole("button", { name: "发送为新分支" });
+  await expect(submit).toBeEnabled();
+  let finishUpload!: () => void;
+  const uploading = new Promise<void>((resolve) => { finishUpload = resolve; });
+  await page.route("**/api/attachments", async (route) => {
+    await uploading;
+    await route.continue();
+  });
+  await userMessage.getByLabel("选择附件").setInputFiles(log);
+  try {
+    await expect(draft.getByText("上传中…")).toBeVisible();
+    await expect(submit).toBeDisabled();
+  } finally {
+    finishUpload();
+  }
+  await expect(draft.getByText("已就绪")).toHaveCount(2);
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  const parentLink = page.getByRole("link", { name: "分支自 original attachments" });
+  await expect(parentLink).toBeVisible();
+  await expect(page.getByRole("heading", { name: "retained.md", exact: true })).toBeVisible();
+  await expect(userMessage.getByRole("button", { name: "预览 trace.log" })).toBeVisible();
+  await expect(userMessage.getByRole("button", { name: "预览 retained.md" })).toBeVisible();
+  await expect(userMessage.getByRole("button", { name: "预览 notes.md" })).toHaveCount(0);
+  await expect(userMessage).not.toContainText("original attachments");
+  await expect(page.locator('article[data-role="assistant"]')).toContainText(sha256(log.buffer));
+
+  await parentLink.click();
+  await expect(page).toHaveURL(parent);
+  await expect(userMessage).toContainText("original attachments");
+  await expect(userMessage.getByRole("button", { name: "预览 notes.md" })).toBeVisible();
+  await expect(userMessage.getByRole("button", { name: "预览 retained.md" })).toBeVisible();
+  await expect(userMessage.getByRole("button", { name: "预览 trace.log" })).toHaveCount(0);
+});
+
+test("shows the actionable vision error in the conversation after sending an image", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("simulate no vision");
+  await page.getByLabel("选择附件").setInputFiles(screenshot);
+  await expect(page.getByRole("list", { name: "待发送附件" }).getByText("已就绪")).toBeVisible();
+  await composer.press("Enter");
+
+  const messages = page.getByRole("region", { name: "会话消息" });
+  const alert = messages.getByRole("alert");
+  const visionError = "当前模型不支持图片输入，请切换到支持视觉的模型或移除图片后重试。";
+  await expect(alert).toHaveText(visionError);
+  await expect(alert).toBeInViewport();
+  await expect(messages.getByRole("button", { name: "预览 screenshot.png" })).toBeVisible();
+  await expect(messages.getByRole("button", { name: "重试", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(alert).toHaveText(visionError);
+});

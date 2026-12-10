@@ -30,10 +30,11 @@ export function useAttachmentDraft(key: string) {
   return useWorkbench((state) => state.attachmentDrafts[key] ?? emptyAttachmentDraft);
 }
 
-export function AttachmentInput({ draftKey, children, actions }: {
+export function AttachmentInput({ draftKey, children, actions, disabled = false }: {
   draftKey: string;
   children: ReactNode;
   actions: ReactNode;
+  disabled?: boolean;
 }) {
   const draft = useAttachmentDraft(draftKey);
   const input = useRef<HTMLInputElement>(null);
@@ -41,7 +42,7 @@ export function AttachmentInput({ draftKey, children, actions }: {
   const [dragging, setDragging] = useState(false);
 
   function add(files: File[]) {
-    if (!files.length) return;
+    if (disabled || !files.length) return;
     const { attachmentDrafts, updateAttachmentDraft } = useWorkbench.getState();
     const available = attachmentLimit - (attachmentDrafts[draftKey]?.files.length ?? 0);
     const batch = files.slice(0, available).map((file) => ({
@@ -82,6 +83,7 @@ export function AttachmentInput({ draftKey, children, actions }: {
     onDragEnter={(event) => {
       if (!isFileDrag(event)) return;
       event.preventDefault();
+      if (disabled) return;
       dragDepth.current += 1;
       setDragging(true);
     }}
@@ -115,19 +117,19 @@ export function AttachmentInput({ draftKey, children, actions }: {
         {entry.status === "failed"
           ? <span className="attachment-error" role="alert">{entry.error}</span>
           : <span className="attachment-meta" role="status">{entry.status === "ready" ? "已就绪" : "上传中…"}</span>}
-        <Button variant="ghost" type="button" aria-label={"移除 " + entry.filename} onClick={() => remove(entry.key)}>
+        <Button variant="ghost" type="button" disabled={disabled} aria-label={"移除 " + entry.filename} onClick={() => remove(entry.key)}>
           <X size={15} />
         </Button>
       </li>)}
     </ul>}
     {draft.error && <p className="attachment-error" role="alert">{draft.error}</p>}
     <div className="composer-actions">
-      <input ref={input} type="file" aria-label="选择附件" multiple hidden accept={acceptedFiles}
+      <input ref={input} type="file" aria-label="选择附件" multiple hidden disabled={disabled} accept={acceptedFiles}
         onChange={(event) => {
           add(Array.from(event.currentTarget.files ?? []));
           event.currentTarget.value = "";
         }} />
-      <Button type="button" variant="ghost" onClick={() => input.current?.click()}><Paperclip size={16} />添加附件</Button>
+      <Button type="button" variant="ghost" disabled={disabled} onClick={() => input.current?.click()}><Paperclip size={16} />添加附件</Button>
       {actions}
     </div>
     {dragging && <div className="attachment-drop-label" aria-hidden="true">松开以上传附件</div>}
