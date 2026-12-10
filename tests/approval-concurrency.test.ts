@@ -45,7 +45,7 @@ test("two concurrent SQLite writers share one publish outcome", async () => {
     const barrier = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
     const ready: Promise<void>[] = [];
     const results = ["click-a", "click-b"].map((idempotencyKey) => {
-      const worker = new Worker(workerSource, { eval: true, workerData: {
+      const worker = new Worker(workerSource, { eval: true, execArgv: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON"], workerData: {
         root: new URL("../src/lib/conversations/", import.meta.url).href,
         filename, barrier, conversationId: conversation.id, approvalId: approval.id,
         input: { decision: "approve", idempotencyKey, version: 1, contentHash: version.contentHash },
