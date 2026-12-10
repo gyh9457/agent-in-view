@@ -5,7 +5,7 @@
 ## 技术栈
 
 - Next.js App Router、React 19、TypeScript strict、pnpm。
-- Tailwind CSS v4、`lucide-react`、Base UI 底座的 shadcn/ui 原语。使用 Base UI `render` 组合方式，禁止引入 Radix 或 `asChild`。
+- Tailwind CSS v4、`lucide-react`、Base UI 底座的 shadcn/ui 原语，统一使用 Base UI `render` 组合方式（ESLint 已强制校验）。
 - AI SDK `streamText`、`useChat`、`UIMessage.parts` 和 `UIMessageStream`。模型由服务端使用 `@ai-sdk/openai-compatible` 的 Chat Completions 接入，读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL`。
 - SQLite（`better-sqlite3`）和 Drizzle ORM。数据库默认在 `data/`，使用 `AGENT_IN_VIEW_DB` 可指定其他路径。
 - Zod 校验 API 请求体和工具入参。`react-markdown` 与 `remark-gfm` 安全渲染 Markdown，`diff` 比较行级变更。
