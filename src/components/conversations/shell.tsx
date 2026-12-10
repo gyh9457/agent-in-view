@@ -9,8 +9,30 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useCompactLayout } from "./media";
 import type { Conversation, ConversationSnapshot } from "@/lib/conversations/contracts";
-import { api, conversationArtifactsKey, conversationKey, conversationListKey } from "./api";
+import { api, conversationArtifactsKey, conversationKey, conversationListKey, conversationSnapshotsKey } from "./api";
 import { useWorkbench } from "./ui-state";
+
+function conversationRows(conversations: Conversation[]) {
+  const ids = new Set(conversations.map(({ id }) => id));
+  const children = new Map<string | null, Conversation[]>();
+  for (const conversation of conversations) {
+    const parent = conversation.parentConversationId;
+    const key = parent && ids.has(parent) ? parent : null;
+    const siblings = children.get(key) ?? [];
+    siblings.push(conversation);
+    children.set(key, siblings);
+  }
+
+  const rows: { item: Conversation; depth: number }[] = [];
+  function visit(parent: string | null, depth: number) {
+    for (const item of children.get(parent) ?? []) {
+      rows.push({ item, depth });
+      visit(item.id, depth + 1);
+    }
+  }
+  visit(null, 0);
+  return rows;
+}
 
 export function Shell({ conversationId, children }: { conversationId?: string; children: ReactNode }) {
   const router = useRouter();
@@ -31,14 +53,14 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
       api("/api/conversations/" + id, title ? "PATCH" : "DELETE", title ? { title } : undefined),
     onSuccess: (_, { id, title }) => {
       void client.invalidateQueries({ queryKey: conversationListKey });
-      if (title) void client.invalidateQueries({ queryKey: conversationKey(id) });
-      else {
+      if (!title) {
         const artifactIds = client.getQueryData<ConversationSnapshot>(conversationKey(id))?.artifacts.map(({ id }) => id) ?? [];
         forget(id, artifactIds);
         client.removeQueries({ queryKey: conversationKey(id) });
         client.removeQueries({ queryKey: conversationArtifactsKey(id) });
         if (conversationId === id) router.replace("/");
       }
+      void client.invalidateQueries({ queryKey: conversationSnapshotsKey });
       setAction(null);
     },
   });
@@ -61,7 +83,8 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
       <div className="conversation-list">
         <h2>会话</h2>
         {list.isError && <p role="alert">{list.error.message}</p>}
-        {list.data?.map((item) => <div className="conversation-row" key={item.id} data-current={conversationId === item.id}>
+        {conversationRows(list.data ?? []).map(({ item, depth }) => <div className="conversation-row" key={item.id}
+          style={{ marginInlineStart: Math.min(depth, 3) * 12 }} data-current={conversationId === item.id}>
           <Link href={"/c/" + item.id} onClick={closeCompactSidebar} aria-current={conversationId === item.id ? "page" : undefined}>
             {item.activeRunId && <span className="run-dot" role="img" aria-label="执行中" />}
             <span>{item.title}</span>

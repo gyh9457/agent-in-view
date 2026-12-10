@@ -1,15 +1,18 @@
 import type { UIMessage, UIMessageChunk } from "ai";
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, RunStatus } from "./contracts";
+import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, BranchKind, RunStatus } from "./contracts";
 
 export const conversations = sqliteTable("conversations", {
   id: text().primaryKey(),
   title: text().notNull(),
   activeRunId: text("active_run_id"),
+  parentConversationId: text("parent_conversation_id").references((): AnySQLiteColumn => conversations.id, { onDelete: "set null" }),
+  branchSourceMessageId: text("branch_source_message_id"),
+  branchKind: text("branch_kind").$type<BranchKind>(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
-});
+}, (table) => [index("conversations_parent").on(table.parentConversationId)]);
 
 export const messages = sqliteTable("messages", {
   position: integer().primaryKey({ autoIncrement: true }),

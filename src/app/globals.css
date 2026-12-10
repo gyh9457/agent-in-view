@@ -1180,3 +1180,64 @@ input:focus {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+.message-edit {
+  display: grid;
+  gap: 0.5rem;
+  min-width: min(23rem, 100%);
+}
+
+.message-edit textarea {
+  width: 100%;
+  min-height: 6rem;
+  resize: vertical;
+}
+
+.chat-heading-title {
+  min-width: 0;
+}
+
+.branch-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--ink-secondary);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.branch-source svg {
+  flex-shrink: 0;
+}
+
+.branch-source:hover,
+.message-branches a:hover {
+  text-decoration: underline;
+}
+
+.message-provenance {
+  color: var(--ink-secondary);
+  font-size: 0.8rem;
+}
+
+.message-action {
+  align-self: flex-start;
+  font-size: 0.8rem;
+}
+
+.message-branches {
+  align-self: flex-start;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.message-branches summary {
+  cursor: pointer;
+}
+
+.message-branches ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.35rem 0 0;
+  padding-inline-start: 1rem;
+}

@@ -52,6 +52,7 @@ export class RunService {
     };
     try {
       publish({ type: "start", messageId: run.id });
+      const { branchKind } = this.store.getConversation(run.conversationId);
       const history = modelHistory(this.store.recentMessages(run.conversationId));
       let steps = 0;
       let resumedAfterApproval = false;
@@ -65,6 +66,7 @@ export class RunService {
           tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
           system: "你是本地工作台中的协作助手。使用用户的语言回复。按需创建和更新产物。当前产物目录：" +
             JSON.stringify(this.store.listArtifacts(run.conversationId)) +
+            (branchKind ? "\n这是分支会话。产物副本从 v1 起独立编号。更新时以当前产物目录中的 ID 和版本为准，历史工具调用的版本仅供参考。" : "") +
             (run.retry ? "\n这是用户发起的重试。沿用历史中已完成的结果与已有产物，从失败处继续，避免重复副作用。" : ""),
           messages: await convertToModelMessages(pendingHistory, { ignoreIncompleteToolCalls: true }),
           abortSignal: abort.signal,

@@ -8,6 +8,10 @@
 用户与 Agent 协作的顶层长期容器，承载连续多轮消息、多个 **执行轮次** 以及多个关联的 **产物**。
 _Avoid_：Task、Thread、Session
 
+**分支会话（Branch Conversation）**：
+从已有 **会话** 的某一历史消息节点派生出的独立 **会话**，继承截至分叉点的前置消息与 **产物** 快照，此后拥有独立的 **执行轮次**、**产物** 演进与 **审批** 生命周期。
+_Avoid_：Fork、Sub-conversation、ChildThread
+
 **执行轮次（Run）**：
 Agent 响应一次用户消息或显式重试所发起的一次执行过程；断线重连仍续接原轮次，新的用户消息或显式重试开启新轮次。
 _Avoid_：Job、Execution

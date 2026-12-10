@@ -23,4 +23,5 @@ export const libraryKey = ["library"];
 export const libraryQueryKey = (query: string) => ["library", query];
 export const conversationArtifactsKey = (id: string) => ["artifact", id];
 export const artifactKey = (id: string, artifactId: string) => ["artifact", id, artifactId];
-export const conversationKey = (id: string) => ["conversation", id];
+export const conversationSnapshotsKey = ["conversation"];
+export const conversationKey = (id: string) => [...conversationSnapshotsKey, id];

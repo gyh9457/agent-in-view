@@ -9,7 +9,7 @@ export class ConversationTransport implements Transport {
   private subscription = new AbortController();
   runId?: string;
 
-  constructor(private id: string) {}
+  constructor(private id: string, private onRunStarted?: () => void) {}
 
   disconnect() {
     this.subscription.abort();
@@ -46,6 +46,7 @@ export class ConversationTransport implements Transport {
     this.runId = undefined;
     try {
       const stream = await transport.sendMessages(options);
+      this.onRunStarted?.();
       return this.follow(stream, signal, [], this.runId);
     } catch (error) {
       if (!(error instanceof TypeError) || signal.aborted) throw error;
@@ -54,6 +55,7 @@ export class ConversationTransport implements Transport {
       const snapshot = await this.recoverWhenOnline(signal);
       if (snapshot.messages.findLast((message) => message.role === "user")?.id !== messageId || !snapshot.lastRun) throw error;
       this.runId = snapshot.lastRun.id;
+      this.onRunStarted?.();
       return this.follow(null, signal, [], this.runId);
     }
   }

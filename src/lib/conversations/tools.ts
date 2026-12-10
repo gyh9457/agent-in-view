@@ -1,4 +1,5 @@
 import { tool } from "ai";
+import { RequestError } from "./http";
 import type { ConversationStore } from "./store";
 import { createArtifactInput, deleteLibraryItemInput, publishArtifactInput, searchLibraryInput, updateArtifactInput, type Run } from "./contracts";
 
@@ -34,12 +35,24 @@ export function conversationTools(store: ConversationStore, run: Run, onArtifact
       },
     }),
     updateArtifact: tool({
-      description: "用完整内容更新本会话中已有的产物。expectedVersion 必须是当前版本。",
+      description: "用完整内容更新本会话中已有的产物。expectedVersion 必须是当前版本。局部编辑时保留用户未要求改动的内容，提交前核对完整正文，一次保存该次编辑。",
       inputSchema: updateArtifactInput,
       execute: ({ artifactId, ...input }) => {
-        const { title, version } = store.saveArtifact(run.conversationId, artifactId, input);
-        onArtifact(artifactId);
-        return { artifactId, title, version };
+        try {
+          const { title, version } = store.saveArtifact(run.conversationId, artifactId, input);
+          onArtifact(artifactId);
+          return { artifactId, title, version };
+        } catch (error) {
+          if (!(error instanceof RequestError) || error.status !== 409 || !store.getConversation(run.conversationId).branchKind) {
+            throw error;
+          }
+          const { currentVersion, versions } = store.getArtifact(run.conversationId, artifactId);
+          const { title, content } = versions[0];
+          return {
+            status: "version_conflict", artifactId, currentVersion, title, content,
+            message: "本次更新未保存。请按用户要求重新核对当前分支的正文，仍需修改时，以 currentVersion 为 expectedVersion 重新提交。",
+          };
+        }
       },
     }),
   };

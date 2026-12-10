@@ -2,7 +2,8 @@
 
 import { useChat } from "@ai-sdk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, PanelRightOpen } from "lucide-react";
+import { ArrowDown, GitBranch, PanelRightOpen } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -13,7 +14,7 @@ import { useCompactLayout } from "./media";
 import { ToolPart } from "./tool-part";
 import { useWorkbench } from "./ui-state";
 import { Button } from "@/components/ui/button";
-import type { Conversation, ConversationSnapshot } from "@/lib/conversations/contracts";
+import { maxMessageLength, type BranchInput, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
 import { api, artifactKey, conversationKey, conversationListKey } from "./api";
 import { Composer } from "./composer";
@@ -52,9 +53,21 @@ function SavedConversation({ id, configurationHint }: { id: string; configuratio
   return <ConversationChat id={id} snapshot={query.data} configurationHint={configurationHint} />;
 }
 
+function savedHistory(snapshot: ConversationSnapshot) {
+  // The resume transport replays the active reply from its first event.
+  const activeMessageId = snapshot.activeRun?.id;
+  return activeMessageId ? snapshot.messages.filter(({ id }) => id !== activeMessageId) : snapshot.messages;
+}
+
 function ConversationChat({ id, snapshot, configurationHint }: { id: string; snapshot: ConversationSnapshot; configurationHint?: string }) {
   const client = useQueryClient();
-  const [transport] = useState(() => new ConversationTransport(id));
+  const router = useRouter();
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: conversationKey(id) });
+    void client.invalidateQueries({ queryKey: conversationListKey });
+  };
+  const [transport] = useState(() => new ConversationTransport(id, refresh));
   const initialRun = useRef(snapshot.activeRun);
   const compact = useCompactLayout();
   const panel = useWorkbench((state) => state.panels[id]);
@@ -63,13 +76,27 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   function openArtifact(artifactId: string) {
     setPanel(id, { open: true, artifactId, version: undefined, diff: false });
   }
-  const refresh = () => {
-    void client.invalidateQueries({ queryKey: conversationKey(id) });
-    void client.invalidateQueries({ queryKey: conversationListKey });
-  };
+  const branchesByMessage = new Map<string, ConversationSnapshot["branches"]>();
+  for (const child of snapshot.branches) {
+    if (!child.branchSourceMessageId) continue;
+    const siblings = branchesByMessage.get(child.branchSourceMessageId) ?? [];
+    siblings.push(child);
+    branchesByMessage.set(child.branchSourceMessageId, siblings);
+  }
+  const branch = useMutation({
+    mutationFn: (input: BranchInput) => api<Conversation>("/api/conversations/" + id + "/branch", "POST", input),
+    onSuccess: (conversation) => {
+      refresh();
+      router.push("/c/" + conversation.id);
+    },
+  });
+  const branchBusy = branch.isPending || branch.isSuccess;
+  const history = savedHistory(snapshot);
+  const savedMessageIds = new Set(history.map(({ id }) => id));
+  const inheritedAssistantMessageIds = new Set(snapshot.inheritedAssistantMessageIds);
   const { messages, error, status, sendMessage, resumeStream, setMessages, clearError } = useChat({
     id,
-    messages: snapshot.messages,
+    messages: history,
     transport,
     onFinish: refresh,
     onData: (part) => {
@@ -83,7 +110,11 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     },
     experimental_throttle: 32,
   });
-  const lastArtifactPart = messages.at(-1)?.parts.findLast((part) => part.type === "data-artifact");
+  const firstUser = messages.findIndex(({ role }) => role === "user");
+  const lastArtifactMessage = snapshot.conversation.branchKind
+    ? messages.findLast(({ parts }) => parts.some((part) => part.type === "data-artifact"))
+    : messages.at(-1);
+  const lastArtifactPart = lastArtifactMessage?.parts.findLast((part) => part.type === "data-artifact");
   const newestArtifact = lastArtifactPart && "data" in lastArtifactPart
     ? (lastArtifactPart.data as { artifactId: string }).artifactId : undefined;
   const preferredArtifactId = pendingPublish?.artifactId ?? newestArtifact;
@@ -133,7 +164,12 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   return <Group className="chat-layout" orientation="horizontal">
     <Panel id="conversation" minSize={compact ? 0 : "20rem"}><main className="conversation-chat">
     <header className="chat-heading">
-      <h1>{snapshot.conversation.title}</h1>
+      <div className="chat-heading-title">
+        <h1>{snapshot.conversation.title}</h1>
+        {snapshot.parentConversation && <Link className="branch-source" href={"/c/" + snapshot.parentConversation.id}>
+          <GitBranch size={14} aria-hidden="true" />分支自 {snapshot.parentConversation.title}
+        </Link>}
+      </div>
       {snapshot.artifacts.length > 0 && !artifactOpen && <Button variant="ghost" aria-label="展开产物面板"
         onClick={() => setPanel(id, { open: true, artifactId: panel?.artifactId ?? preferredArtifactId })}><PanelRightOpen size={17} />产物</Button>}
     </header>
@@ -143,11 +179,45 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
       setShowScroll(!atBottom.current);
     }}>
       <div className="chat-messages">
-        {messages.map((message) => <article key={message.id} data-role={message.role} className="chat-message">
-          {message.parts.map((part, index) => part.type === "text" ? <div className="markdown" key={index}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
-          </div> : <ToolPart key={index} part={part} approvals={snapshot.approvals} openArtifact={openArtifact} />)}
-        </article>)}
+        {messages.map((message, index) => {
+          const children = branchesByMessage.get(message.id);
+          const inherited = inheritedAssistantMessageIds.has(message.id);
+          const approvals = snapshot.approvals.filter(({ runId }) => runId === message.id);
+          return <article key={message.id} data-role={message.role} className="chat-message">
+            {inherited && message.parts.some(({ type }) => type === "data-artifact") &&
+              <p className="message-provenance">历史回复沿用来源会话的版本描述</p>}
+            {editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
+              event.preventDefault();
+              if (!branchBusy && editing.text.trim()) {
+                branch.mutate({ kind: "edit", sourceMessageId: message.id, text: editing.text });
+              }
+            }}>
+              <textarea aria-label="编辑消息" value={editing.text} disabled={branchBusy}
+                onChange={(event) => setEditing({ id: message.id, text: event.target.value })} maxLength={maxMessageLength} />
+              <div className="actions">
+                <Button type="button" disabled={branchBusy} onClick={() => { setEditing(null); branch.reset(); }}>取消</Button>
+                <Button type="submit" variant="primary" disabled={branchBusy || !editing.text.trim()}>发送为新分支</Button>
+              </div>
+            </form> : <>{message.parts.map((part, index) => part.type === "text" ? <div className="markdown" key={index}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
+            </div> : <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact} />)}
+              {message.role === "user" && savedMessageIds.has(message.id) && <Button className="message-action" variant="ghost" disabled={branchBusy}
+                onClick={() => {
+                  branch.reset();
+                  setEditing({ id: message.id, text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") });
+                }}>编辑</Button>}
+              {message.role === "assistant" && savedMessageIds.has(message.id) && firstUser >= 0 && firstUser < index &&
+                <Button className="message-action" variant="ghost" disabled={branchBusy} onClick={() => {
+                  branch.mutate({ kind: "regenerate", sourceMessageId: message.id });
+                }}>重新生成</Button>}
+            </>}
+            {branch.isError && branch.variables?.sourceMessageId === message.id && <p role="alert">{branch.error.message}</p>}
+            {children && <details className="message-branches">
+              <summary>{children.length} 个分支</summary>
+              <ul>{children.map((child) => <li key={child.id}><Link href={"/c/" + child.id}>{child.title}</Link></li>)}</ul>
+            </details>}
+          </article>;
+        })}
         {!busy && (error || snapshot.lastRun?.error || retry.error || stop.error) &&
           <p role="alert">{error?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message}</p>}
         {!busy && (snapshot.lastRun?.status === "failed" || snapshot.lastRun?.status === "stopped") &&
@@ -158,7 +228,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
             queryKey: conversationKey(id), queryFn: () => api<ConversationSnapshot>("/api/conversations/" + id),
           }).catch(() => null);
           if (latest) {
-            setMessages(latest.messages);
+            setMessages(savedHistory(latest));
             if (latest.activeRun) await resumeStream();
           }
         }}>恢复连接</Button>}
