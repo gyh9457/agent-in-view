@@ -30,3 +30,7 @@ npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
 .DS_Store
+
+# Agent skills
+.agents/
+skills-lock.json
