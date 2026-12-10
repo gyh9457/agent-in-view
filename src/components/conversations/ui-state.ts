@@ -1,6 +1,15 @@
 import { create } from "zustand";
+import type { AttachmentReference } from "@/lib/conversations/contracts";
 
 export type EditDraft = { title: string; content: string; baseVersion: number };
+export type DraftAttachment = { key: string; filename: string } & (
+  | { status: "uploading" }
+  | { status: "ready"; attachment: AttachmentReference }
+  | { status: "failed"; error: string }
+);
+export type AttachmentDraft = { files: DraftAttachment[]; error?: string };
+export const emptyAttachmentDraft: AttachmentDraft = { files: [] };
+
 type PanelView = { open: boolean; artifactId?: string; version?: number; diff?: boolean; diffBase?: number };
 type WorkbenchState = {
   sidebarOpen: boolean | null;
@@ -9,6 +18,10 @@ type WorkbenchState = {
   setPanel: (conversationId: string, panel: Partial<PanelView>) => void;
   drafts: Record<string, EditDraft | undefined>;
   setDraft: (artifactId: string, draft?: EditDraft) => void;
+  composerText: Record<string, string | undefined>;
+  setComposerText: (key: string, text: string) => void;
+  attachmentDrafts: Record<string, AttachmentDraft | undefined>;
+  updateAttachmentDraft: (key: string, update: (draft: AttachmentDraft) => AttachmentDraft) => void;
   forget: (conversationId: string, artifactIds: string[]) => void;
 };
 
@@ -26,11 +39,32 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     else delete drafts[id];
     return { drafts };
   }),
+  composerText: {},
+  setComposerText: (key, text) => set((state) => {
+    const composerText = { ...state.composerText };
+    if (text) composerText[key] = text;
+    else delete composerText[key];
+    return { composerText };
+  }),
+  attachmentDrafts: {},
+  updateAttachmentDraft: (key, update) => set((state) => {
+    const previous = state.attachmentDrafts[key] ?? emptyAttachmentDraft;
+    const draft = update(previous);
+    if (draft === previous) return state;
+    const attachmentDrafts = { ...state.attachmentDrafts };
+    if (draft.files.length || draft.error) attachmentDrafts[key] = draft;
+    else delete attachmentDrafts[key];
+    return { attachmentDrafts };
+  }),
   forget: (id, artifactIds) => set((state) => {
     const panels = { ...state.panels };
     const drafts = { ...state.drafts };
+    const composerText = { ...state.composerText };
+    const attachmentDrafts = { ...state.attachmentDrafts };
     delete panels[id];
+    delete composerText[id];
+    delete attachmentDrafts[id];
     for (const artifactId of artifactIds) delete drafts[artifactId];
-    return { panels, drafts };
+    return { panels, drafts, composerText, attachmentDrafts };
   }),
 }));
