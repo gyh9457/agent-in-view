@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { APICallError } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { setTimeout as delay } from "node:timers/promises";
 import { estimateTokens, imageAttachmentTokens } from "../../src/lib/conversations/context-budget";
@@ -49,6 +50,10 @@ export function createFakeModel() {
   return new MockLanguageModelV3({
     async doGenerate({ prompt, abortSignal }) {
       const input = JSON.stringify(prompt);
+      if (input.includes("historical attachments")) {
+        const summary = prompt.flatMap((message) => message.role === "user" ? message.content : []);
+        return { ...finish, content: [{ type: "text", text: JSON.stringify(summary) }], warnings: [] };
+      }
       if (input.includes("fail compaction")) throw new Error("Fixture summary failure");
       if (input.includes("truncated compaction")) return {
         ...finish, finishReason: { unified: "length", raw: "length" },
@@ -62,6 +67,13 @@ export function createFakeModel() {
     async doStream({ prompt }) {
       const user = prompt.findLast((message) => message.role === "user");
       const text = user?.content.map((part) => part.type === "text" && !part.text.startsWith("<attachment ") && !part.text.startsWith("[附件 ") ? part.text : "").join("") ?? "";
+      if (text.includes("simulate no vision") && prompt.some((message) => message.role === "user" &&
+        message.content.some((part) => part.type === "file" && part.mediaType.startsWith("image/")))) {
+        throw new APICallError({
+          message: "Bad request", url: "http://fixture", requestBodyValues: {},
+          statusCode: 400, responseBody: '{"error":{"message":"Current model does not support image input."}}',
+        });
+      }
       const last = prompt.at(-1);
       const lastTool = last?.role === "tool" ? last.content[0] : null;
       const toolOutput = lastTool?.type === "tool-result" ? lastTool.output : null;

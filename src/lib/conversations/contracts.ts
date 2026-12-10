@@ -17,7 +17,10 @@ export const sendMessage = z.strictObject({
   attachmentIds: attachmentIdsInput.optional(),
 }).refine(({ text, attachmentIds }) => text.length > 0 || Boolean(attachmentIds?.length));
 export const createBranch = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("edit"), sourceMessageId: messageId, text: messageText }),
+  z.strictObject({
+    kind: z.literal("edit"), sourceMessageId: messageId, text: optionalMessageText,
+    attachmentIds: attachmentIdsInput.optional(),
+  }).refine(({ text, attachmentIds }) => text.length > 0 || Boolean(attachmentIds?.length)),
   z.strictObject({ kind: z.literal("regenerate"), sourceMessageId: messageId }),
 ]);
 export type BranchInput = z.infer<typeof createBranch>;

@@ -1,5 +1,5 @@
-import { isToolUIPart, type UIMessage } from "ai";
-import { isAttachmentPart, type ContextUsage } from "./contracts";
+import { isToolUIPart, type FilePart, type TextPart, type UIMessage } from "ai";
+import { isAttachmentPart, type AttachmentPart, type ContextUsage } from "./contracts";
 
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 const truncation = " […]";
@@ -18,6 +18,10 @@ export function contextBudget() {
     contextWindow: Number.isSafeInteger(window) && window > 0 ? window : 128_000,
     threshold: threshold > 0 && threshold <= 1 ? threshold : 0.8,
   };
+}
+
+export function modelInputBudget({ contextWindow, threshold }: ReturnType<typeof contextBudget>) {
+  return Math.floor(contextWindow * Math.max(0.9, threshold));
 }
 
 export function textPrefix(text: string, budget: number, count = estimateTokens) {
@@ -55,26 +59,30 @@ export function modelHistory(messages: UIMessage[], contextWindow: number) {
   })).filter((message) => message.parts.length > 0);
 }
 
-export function messageTokens(message: UIMessage) {
+type AttachmentInputs = ReadonlyMap<AttachmentPart, TextPart | FilePart>;
+
+function messageTokens(message: UIMessage, attachments?: AttachmentInputs) {
   return 4 + message.parts.reduce((sum, part) => {
     if (isAttachmentPart(part)) {
-      return sum + (part.data.kind === "image" ? imageAttachmentTokens :
-        Math.min(attachmentTextTokenLimit, Math.ceil(part.data.sizeBytes / 4)) + estimateTokens(part.data.filename + part.data.mediaType));
+      const expanded = attachments?.get(part);
+      if (expanded?.type === "text") return sum + estimateTokens(expanded.text);
+      return sum + (part.data.kind === "image" ? imageAttachmentTokens : 0);
     }
     return sum + estimateTokens(part.type === "text" || part.type === "reasoning" ? part.text : JSON.stringify(part));
   }, 0);
 }
 
-export function estimatedInput(system: string, history: UIMessage[]) {
-  return estimateTokens(system) + history.reduce((sum, message) => sum + messageTokens(message), 0);
+export function estimatedInput(system: string, history: UIMessage[], attachments?: AttachmentInputs) {
+  return estimateTokens(system) + history.reduce((sum, message) => sum + messageTokens(message, attachments), 0);
 }
 
 export type InputTokenCalibration = { inputTokens: number; estimatedInputTokens: number };
 
 export function contextUsage(system: string, history: UIMessage[],
   calibration: { inputTokens: number | null; estimatedInputTokens: number | null } | undefined,
+  attachments?: AttachmentInputs,
 ): ContextUsage {
-  const estimated = estimatedInput(system, history);
+  const estimated = estimatedInput(system, history, attachments);
   const actual = calibration?.inputTokens;
   const reference = calibration?.estimatedInputTokens;
   const calibrated = actual != null && reference != null;
@@ -87,11 +95,11 @@ export function contextUsage(system: string, history: UIMessage[],
 
 // A tool call and its result are encoded in the same persisted assistant part.
 // Split only between messages and always include the latest user message.
-export function tailStart(history: UIMessage[], budget: number) {
+export function tailStart(history: UIMessage[], budget: number, attachments?: AttachmentInputs) {
   const lastUser = history.findLastIndex(({ role }) => role === "user");
   let start = history.length;
   while (start > 0) {
-    const cost = messageTokens(history[start - 1]);
+    const cost = messageTokens(history[start - 1], attachments);
     if (cost > budget && (lastUser === -1 || start - 1 < lastUser)) break;
     budget -= cost;
     start--;
@@ -99,9 +107,9 @@ export function tailStart(history: UIMessage[], budget: number) {
   return start;
 }
 
-export function fitHistory(history: UIMessage[], budget: number) {
-  const tail = history.slice(tailStart(history, budget));
-  if (tail.reduce((sum, message) => sum + messageTokens(message), 0) <= budget) return tail;
+export function fitHistory(history: UIMessage[], budget: number, attachments: AttachmentInputs) {
+  const tail = history.slice(tailStart(history, budget, attachments));
+  if (estimatedInput("", tail) <= budget) return tail;
   // A retry may have a large partial assistant reply after the triggering user.
   const user = tail.find(({ role }) => role === "user");
   if (!user) return [];

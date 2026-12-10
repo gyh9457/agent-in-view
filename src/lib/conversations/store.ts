@@ -43,7 +43,8 @@ export function createStore(sqlite: Database.Database) {
     const lastUser = input.kind === "regenerate" ? history.findLastIndex(({ message }) => message.role === "user") : -1;
     if (input.kind === "regenerate" && lastUser === -1) throw new RequestError(400, "此回复之前没有用户消息。");
     const prefix = input.kind === "regenerate" ? history.slice(0, lastUser + 1) : history;
-    return { parent, source, prefix };
+    const files = input.kind === "edit" ? attachmentParts(input.attachmentIds) : [];
+    return { parent, source, prefix, files };
   }
 
   function getRun(id: string) {
@@ -123,11 +124,11 @@ export function createStore(sqlite: Database.Database) {
     },
     branch(parentId: string, input: BranchInput) {
       return db.transaction((tx) => {
-        const { parent, source, prefix } = readBranchSource(parentId, input);
+        const { parent, source, prefix, files } = readBranchSource(parentId, input);
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: input.kind === "edit" ? conversationTitle(input.text) : parent.title,
+          id, title: input.kind === "edit" ? conversationTitle(input.text || files[0]?.data.filename || "") : parent.title,
           createdAt: now, updatedAt: now,
           parentConversationId: parentId, branchSourceMessageId: source.id, branchKind: input.kind,
         }).returning().get();
@@ -147,7 +148,7 @@ export function createStore(sqlite: Database.Database) {
           }).returning({ id: messages.id, position: messages.position }).get();
           if (value.id === inherited?.boundaryMessageId) boundary = copy;
         }
-        if (input.kind === "edit") addUserMessage(tx, id, input.text);
+        if (input.kind === "edit") addUserMessage(tx, id, input.text, undefined, files);
         const run = startRun(tx, id);
         if (inherited && boundary) {
           let summary = inherited.summary;
