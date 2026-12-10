@@ -11,9 +11,9 @@ export function POST(request: Request) {
   return handle(async () => {
     const { firstMessage, attachmentIds } = await readBody(request, createConversation);
     const service = getService();
-    const files = service.store.attachmentParts(attachmentIds);
+    const attachments = service.store.attachmentParts(attachmentIds);
     const model = await getModel();
-    const { conversation, run } = service.store.create(firstMessage, files);
+    const { conversation, run } = service.store.create(firstMessage, attachments);
     service.launch(run, model);
     return Response.json(conversation, { status: 201 });
   });

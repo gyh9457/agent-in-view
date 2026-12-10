@@ -17,7 +17,7 @@ function conversationTitle(text: string) {
 
 export function createStore(sqlite: Database.Database) {
   const db = drizzle(sqlite);
-  const attachments = createAttachmentStore(db, sqlite.memory ? ":memory:" : sqlite.name);
+  const attachmentStore = createAttachmentStore(db, sqlite.memory ? ":memory:" : sqlite.name);
   type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
   function getConversation(id: string) {
@@ -43,8 +43,8 @@ export function createStore(sqlite: Database.Database) {
     const lastUser = input.kind === "regenerate" ? history.findLastIndex(({ message }) => message.role === "user") : -1;
     if (input.kind === "regenerate" && lastUser === -1) throw new RequestError(400, "此回复之前没有用户消息。");
     const prefix = input.kind === "regenerate" ? history.slice(0, lastUser + 1) : history;
-    const files = input.kind === "edit" ? attachmentParts(input.attachmentIds) : [];
-    return { parent, source, prefix, files };
+    const attachments = input.kind === "edit" ? attachmentParts(input.attachmentIds) : [];
+    return { parent, source, prefix, attachments };
   }
 
   function getRun(id: string) {
@@ -55,17 +55,17 @@ export function createStore(sqlite: Database.Database) {
 
   function attachmentParts(ids: string[] = []): AttachmentPart[] {
     return ids.map((id) => {
-      const row = attachments.get(id);
+      const row = attachmentStore.get(id);
       if (!row) throw new RequestError(400, "找不到消息中的附件。");
       return { type: "data-attachment", data: attachmentReference(row) };
     });
   }
 
-  function addUserMessage(tx: Transaction, id: string, text: string, messageId: string = randomUUID(), files: AttachmentPart[] = []) {
+  function addUserMessage(tx: Transaction, id: string, text: string, messageId: string = randomUUID(), attachments: AttachmentPart[] = []) {
     if (tx.select({ id: messages.id }).from(messages).where(eq(messages.id, messageId)).get()) {
       throw new RequestError(409, "这条消息已存在，请恢复会话。");
     }
-    const parts: UIMessage["parts"] = text ? [{ type: "text", text }, ...files] : files;
+    const parts: UIMessage["parts"] = text ? [{ type: "text", text }, ...attachments] : attachments;
     tx.insert(messages).values({ id: messageId, conversationId: id, message: { id: messageId, role: "user", parts } }).run();
   }
 
@@ -102,19 +102,19 @@ export function createStore(sqlite: Database.Database) {
   return {
     ...approvalStore,
     ...artifactStore,
-    attachments,
+    attachments: attachmentStore,
     attachmentParts,
     list() {
       return db.select().from(conversations).orderBy(desc(conversations.updatedAt), desc(conversations.id)).all();
     },
-    create(firstMessage: string, files: AttachmentPart[] = []) {
+    create(firstMessage: string, attachments: AttachmentPart[] = []) {
       return db.transaction((tx) => {
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: conversationTitle(firstMessage || files[0]?.data.filename || ""), createdAt: now, updatedAt: now,
+          id, title: conversationTitle(firstMessage || attachments[0]?.data.filename || ""), createdAt: now, updatedAt: now,
         }).returning().get();
-        addUserMessage(tx, id, firstMessage, undefined, files);
+        addUserMessage(tx, id, firstMessage, undefined, attachments);
         const run = startRun(tx, id);
         return { conversation: { ...conversation, activeRunId: run.id }, run };
       }, { behavior: "immediate" });
@@ -124,11 +124,11 @@ export function createStore(sqlite: Database.Database) {
     },
     branch(parentId: string, input: BranchInput) {
       return db.transaction((tx) => {
-        const { parent, source, prefix, files } = readBranchSource(parentId, input);
+        const { parent, source, prefix, attachments } = readBranchSource(parentId, input);
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: input.kind === "edit" ? conversationTitle(input.text || files[0]?.data.filename || "") : parent.title,
+          id, title: input.kind === "edit" ? conversationTitle(input.text || attachments[0]?.data.filename || "") : parent.title,
           createdAt: now, updatedAt: now,
           parentConversationId: parentId, branchSourceMessageId: source.id, branchKind: input.kind,
         }).returning().get();
@@ -148,7 +148,7 @@ export function createStore(sqlite: Database.Database) {
           }).returning({ id: messages.id, position: messages.position }).get();
           if (value.id === inherited?.boundaryMessageId) boundary = copy;
         }
-        if (input.kind === "edit") addUserMessage(tx, id, input.text, undefined, files);
+        if (input.kind === "edit") addUserMessage(tx, id, input.text, undefined, attachments);
         const run = startRun(tx, id);
         if (inherited && boundary) {
           let summary = inherited.summary;
@@ -165,7 +165,7 @@ export function createStore(sqlite: Database.Database) {
     },
     getRun,
     getConversation,
-    begin(id: string, text?: string, messageId?: string, files: AttachmentPart[] = []) {
+    begin(id: string, text?: string, messageId?: string, attachments: AttachmentPart[] = []) {
       return db.transaction((tx) => {
         if (text === undefined) {
           const last = tx.select().from(runs).where(eq(runs.conversationId, id)).orderBy(desc(sql`rowid`)).get();
@@ -174,7 +174,7 @@ export function createStore(sqlite: Database.Database) {
           }
         }
         const run = startRun(tx, id, text === undefined);
-        if (text !== undefined) addUserMessage(tx, id, text, messageId, files);
+        if (text !== undefined) addUserMessage(tx, id, text, messageId, attachments);
         return run;
       }, { behavior: "immediate" });
     },

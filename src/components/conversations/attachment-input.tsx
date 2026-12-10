@@ -4,15 +4,10 @@ import { generateId } from "ai";
 import { Paperclip, X } from "lucide-react";
 import { useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { attachmentAccept, maxAttachmentsPerMessage, validateAttachmentMetadata } from "@/lib/conversations/attachment-rules";
 import type { Attachment, AttachmentReference } from "@/lib/conversations/contracts";
 import { AttachmentCard } from "./attachment-preview";
-import { emptyAttachmentDraft, useWorkbench, type DraftAttachment } from "./ui-state";
-
-const attachmentLimit = 5;
-const acceptedFiles = "image/png,image/jpeg,image/webp,text/*," +
-  ".md,.markdown,.txt,.json,.jsonl,.csv,.tsv,.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.go,.rs,.java," +
-  ".c,.cc,.cpp,.h,.hpp,.cs,.rb,.php,.swift,.kt,.css,.scss,.html,.svg,.xml,.yaml,.yml,.toml," +
-  ".ini,.cfg,.conf,.sh,.bash,.zsh,.fish,.sql,.log,.env,.example";
+import { useAttachmentDraft, useWorkbench, type DraftAttachment } from "./ui-state";
 
 async function upload(file: File): Promise<AttachmentReference> {
   const body = new FormData();
@@ -24,10 +19,6 @@ async function upload(file: File): Promise<AttachmentReference> {
   }
   const { id, kind, filename, mediaType, sizeBytes, url }: Attachment = await response.json();
   return { id, kind, filename, mediaType, sizeBytes, url };
-}
-
-export function useAttachmentDraft(key: string) {
-  return useWorkbench((state) => state.attachmentDrafts[key] ?? emptyAttachmentDraft);
 }
 
 export function AttachmentInput({ draftKey, children, actions, disabled = false }: {
@@ -44,19 +35,24 @@ export function AttachmentInput({ draftKey, children, actions, disabled = false 
   function add(files: File[]) {
     if (disabled || !files.length) return;
     const { attachmentDrafts, updateAttachmentDraft } = useWorkbench.getState();
-    const available = attachmentLimit - (attachmentDrafts[draftKey]?.files.length ?? 0);
-    const batch = files.slice(0, available).map((file) => ({
-      file,
-      entry: { key: generateId(), filename: file.name, status: "uploading" as const },
-    }));
+    const available = maxAttachmentsPerMessage - (attachmentDrafts[draftKey]?.attachments.length ?? 0);
+    const batch = files.slice(0, available).map((file) => {
+      const validation = validateAttachmentMetadata(file);
+      const entry = { key: generateId(), filename: file.name };
+      const draftAttachment: DraftAttachment = "error" in validation
+        ? { ...entry, status: "failed", error: validation.error }
+        : { ...entry, status: "uploading" };
+      return { file, entry: draftAttachment };
+    });
     updateAttachmentDraft(draftKey, (current) => ({
-      files: [...current.files, ...batch.map(({ entry }) => entry)],
-      error: files.length > available ? "单条消息最多添加 5 个附件。" : undefined,
+      attachments: [...current.attachments, ...batch.map(({ entry }) => entry)],
+      error: files.length > available ? `单条消息最多添加 ${maxAttachmentsPerMessage} 个附件。` : undefined,
     }));
     for (const { file, entry } of batch) {
+      if (entry.status !== "uploading") continue;
       const replace = (next: DraftAttachment) => updateAttachmentDraft(draftKey, (current) =>
-        current.files.some(({ key }) => key === entry.key)
-          ? { ...current, files: current.files.map((item) => item.key === entry.key ? next : item) }
+        current.attachments.some(({ key }) => key === entry.key)
+          ? { ...current, attachments: current.attachments.map((item) => item.key === entry.key ? next : item) }
           : current);
       void upload(file).then(
         (attachment) => replace({ ...entry, status: "ready", attachment }),
@@ -71,7 +67,7 @@ export function AttachmentInput({ draftKey, children, actions, disabled = false 
 
   function remove(key: string) {
     useWorkbench.getState().updateAttachmentDraft(draftKey, (current) => ({
-      files: current.files.filter((file) => file.key !== key),
+      attachments: current.attachments.filter((attachment) => attachment.key !== key),
     }));
   }
 
@@ -104,14 +100,14 @@ export function AttachmentInput({ draftKey, children, actions, disabled = false 
       add(Array.from(event.dataTransfer.files));
     }}
     onPaste={(event) => {
-      const images = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"));
-      if (!images.length) return;
+      const files = Array.from(event.clipboardData?.files ?? []);
+      if (disabled || !files.length) return;
       event.preventDefault();
-      add(images);
+      add(files);
     }}>
     {children}
-    {draft.files.length > 0 && <ul className="attachment-draft-list" aria-label="待发送附件">
-      {draft.files.map((entry) => <li className="attachment-draft" key={entry.key}>
+    {draft.attachments.length > 0 && <ul className="attachment-draft-list" aria-label="待发送附件">
+      {draft.attachments.map((entry) => <li className="attachment-draft" key={entry.key}>
         {entry.status === "ready" ? <AttachmentCard attachment={entry.attachment} compact /> :
           <span className="attachment-filename" title={entry.filename}>{entry.filename}</span>}
         {entry.status === "failed"
@@ -124,7 +120,7 @@ export function AttachmentInput({ draftKey, children, actions, disabled = false 
     </ul>}
     {draft.error && <p className="attachment-error" role="alert">{draft.error}</p>}
     <div className="composer-actions">
-      <input ref={input} type="file" aria-label="选择附件" multiple hidden disabled={disabled} accept={acceptedFiles}
+      <input ref={input} type="file" aria-label="选择附件" multiple hidden disabled={disabled} accept={attachmentAccept}
         onChange={(event) => {
           add(Array.from(event.currentTarget.files ?? []));
           event.currentTarget.value = "";

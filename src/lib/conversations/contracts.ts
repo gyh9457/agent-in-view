@@ -1,26 +1,35 @@
 import { z } from "zod";
 import type { UIMessage, UIMessageChunk } from "ai";
+import { maxAttachmentsPerMessage } from "./attachment-rules";
 
 export const maxMessageLength = 32_000;
 export const messageText = z.string().trim().min(1).max(maxMessageLength);
-export const attachmentIdsInput = z.array(z.uuid()).max(5).transform((ids) => [...new Set(ids)]);
+export const attachmentIdsInput = z.array(z.uuid()).max(maxAttachmentsPerMessage).transform((ids) => [...new Set(ids)]);
 const optionalMessageText = z.string().trim().max(maxMessageLength).default("");
+export function hasMessageContent(text: string, attachmentCount = 0) {
+  return text.trim().length > 0 || attachmentCount > 0;
+}
+
+function hasMessageContentWithAttachments({ text, attachmentIds }: { text: string; attachmentIds?: string[] }) {
+  return hasMessageContent(text, attachmentIds?.length);
+}
+
 export const createConversation = z.strictObject({
   firstMessage: optionalMessageText,
   attachmentIds: attachmentIdsInput.optional(),
-}).refine(({ firstMessage, attachmentIds }) => firstMessage.length > 0 || Boolean(attachmentIds?.length));
+}).refine(({ firstMessage, attachmentIds }) => hasMessageContent(firstMessage, attachmentIds?.length));
 export const renameConversation = z.strictObject({ title: z.string().trim().min(1).max(120) });
 const messageId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 export const sendMessage = z.strictObject({
   text: optionalMessageText,
   messageId: messageId.optional(),
   attachmentIds: attachmentIdsInput.optional(),
-}).refine(({ text, attachmentIds }) => text.length > 0 || Boolean(attachmentIds?.length));
+}).refine(hasMessageContentWithAttachments);
 export const createBranch = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("edit"), sourceMessageId: messageId, text: optionalMessageText,
     attachmentIds: attachmentIdsInput.optional(),
-  }).refine(({ text, attachmentIds }) => text.length > 0 || Boolean(attachmentIds?.length)),
+  }).refine(hasMessageContentWithAttachments),
   z.strictObject({ kind: z.literal("regenerate"), sourceMessageId: messageId }),
 ]);
 export type BranchInput = z.infer<typeof createBranch>;

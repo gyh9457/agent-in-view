@@ -13,7 +13,10 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import { ArtifactDrawer, ArtifactPanel } from "./artifact-panel";
 import { useCompactLayout } from "./media";
 import { ToolPart } from "./tool-part";
-import { emptyAttachmentDraft, useWorkbench } from "./ui-state";
+import {
+  attachmentSubmission, conversationDraftKey, editMessageDraftKey, emptyAttachmentDraft,
+  newConversationDraftKey, useAttachmentDraft, useWorkbench,
+} from "./ui-state";
 import { Button } from "@/components/ui/button";
 import { isAttachmentPart, maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
@@ -21,7 +24,7 @@ import { api, artifactKey, conversationKey, conversationListKey } from "./api";
 import { Composer, type ComposerSubmission } from "./composer";
 import { ConversationTransport } from "./chat-transport";
 import { AttachmentCard } from "./attachment-preview";
-import { AttachmentInput, useAttachmentDraft } from "./attachment-input";
+import { AttachmentInput } from "./attachment-input";
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
   return <Shell conversationId={id}>{id ? <SavedConversation key={id} id={id} configurationHint={configurationHint} /> : <NewConversation configurationHint={configurationHint} />}</Shell>;
@@ -43,7 +46,7 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
   });
   return <main className="new-conversation">
     <h1>新会话</h1>
-    <Composer draftKey="__new__" send={create.mutate} busy={create.isPending || create.isSuccess} />
+    <Composer draftKey={newConversationDraftKey} send={create.mutate} busy={create.isPending || create.isSuccess} />
     {create.isError ? <p role="alert">{create.error.message}</p> : configurationHint && <p role="status">{configurationHint}</p>}
   </main>;
 }
@@ -82,10 +85,9 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const client = useQueryClient();
   const router = useRouter();
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
-  const editDraftKey = editing ? `edit:${id}:${editing.id}` : "";
-  const { files: editFiles } = useAttachmentDraft(editDraftKey);
-  const readyEditFiles = editFiles.filter((file) => file.status === "ready");
-  const canSubmitEdit = readyEditFiles.length === editFiles.length && Boolean(editing?.text.trim() || readyEditFiles.length);
+  const editDraftKey = editing ? editMessageDraftKey(id, editing.id) : undefined;
+  const { attachments: editAttachments } = useAttachmentDraft(editDraftKey);
+  const { readyAttachments: readyEditAttachments, canSubmit: canSubmitEdit } = attachmentSubmission(editing?.text ?? "", editAttachments);
 
   useEffect(() => {
     if (editDraftKey) return () => {
@@ -94,10 +96,10 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   }, [editDraftKey]);
 
   function editMessage(message: UIMessage) {
-    const files = message.parts.filter(isAttachmentPart).map(({ data }) => ({
+    const attachments = message.parts.filter(isAttachmentPart).map(({ data }) => ({
       key: data.id, filename: data.filename, status: "ready" as const, attachment: data,
     }));
-    useWorkbench.getState().updateAttachmentDraft(`edit:${id}:${message.id}`, () => ({ files }));
+    useWorkbench.getState().updateAttachmentDraft(editMessageDraftKey(id, message.id), () => ({ attachments }));
     setEditing({ id: message.id, text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") });
   }
   const refresh = () => {
@@ -252,14 +254,14 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           return <Fragment key={message.id}><article data-role={message.role} className="chat-message">
             {inherited && message.parts.some(({ type }) => type === "data-artifact") &&
               <p className="message-provenance">历史回复沿用来源会话的版本描述</p>}
-            {editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
+            {editDraftKey && editing?.id === message.id ? <form className="message-edit" onSubmit={(event) => {
               event.preventDefault();
               if (!branchBusy && canSubmitEdit) {
                 branch.mutate({
                   kind: "edit",
                   sourceMessageId: message.id,
                   text: editing.text.trim(),
-                  attachmentIds: readyEditFiles.map(({ attachment }) => attachment.id),
+                  attachmentIds: readyEditAttachments.map(({ attachment }) => attachment.id),
                 });
               }
             }}>
@@ -321,7 +323,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={snapshot.contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer draftKey={id} busy={busy} send={send} stop={() => stop.mutate()} />
+      <Composer draftKey={conversationDraftKey(id)} busy={busy} send={send} stop={() => stop.mutate()} />
       {!busy && configurationHint && <p role="status">{configurationHint}</p>}
     </div>
     </main></Panel>

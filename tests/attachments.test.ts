@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ConversationSnapshot } from "@/lib/conversations/contracts";
+import { getStore } from "@/lib/conversations/runtime";
 import { POST as upload } from "@/app/api/attachments/route";
 import { GET as download } from "@/app/api/attachments/[id]/route";
 import { GET as list, POST as create } from "@/app/api/conversations/route";
@@ -363,6 +364,17 @@ test("accepts supported images and serves source files as plain text", async () 
   }
 });
 
+test.each([
+  { mediaType: "IMAGE/PNG", kind: "image", content: png },
+  { mediaType: "Text/Plain; charset=utf-8", kind: "text", content: "plain text" },
+])("recognizes $mediaType case-insensitively without a filename extension", async ({ mediaType, kind, content }) => {
+  // The File constructor lowercases its type, so preserve the original spelling at the store boundary.
+  const input = new class extends File {
+    override get type() { return mediaType; }
+  }([content], "attachment");
+  await expect(getStore().attachments.upload(input)).resolves.toMatchObject({ kind, mediaType });
+});
+
 test("rejects malformed uploads, unsupported types, empty files, invalid UTF-8 and NUL bytes", async () => {
   const response = await upload(messageRequest({ file: "not a form" }));
   expect(response.status).toBe(400);
@@ -370,6 +382,7 @@ test("rejects malformed uploads, unsupported types, empty files, invalid UTF-8 a
 
   for (const [filename, content, mediaType, error] of [
     ["unknown.bin", "bytes", "application/octet-stream", "不支持"],
+    ["unknown.example", "bytes", "application/octet-stream", "不支持"],
     ["picture.gif", "GIF89a", "image/gif", "不支持"],
     ["empty.md", "", "text/plain", "不能为空"],
     ["invalid.md", new Uint8Array([0xc3, 0x28]), "text/plain", "UTF-8"],

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AttachmentReference } from "@/lib/conversations/contracts";
+import { hasMessageContent, type AttachmentReference } from "@/lib/conversations/contracts";
 
 export type EditDraft = { title: string; content: string; baseVersion: number };
 export type DraftAttachment = { key: string; filename: string } & (
@@ -7,8 +7,20 @@ export type DraftAttachment = { key: string; filename: string } & (
   | { status: "ready"; attachment: AttachmentReference }
   | { status: "failed"; error: string }
 );
-export type AttachmentDraft = { files: DraftAttachment[]; error?: string };
-export const emptyAttachmentDraft: AttachmentDraft = { files: [] };
+export type AttachmentDraft = { attachments: DraftAttachment[]; error?: string };
+export const emptyAttachmentDraft: AttachmentDraft = { attachments: [] };
+
+export const newConversationDraftKey = "__new__";
+export const conversationDraftKey = (conversationId: string) => conversationId;
+export const editMessageDraftKey = (conversationId: string, messageId: string) => `edit:${conversationId}:${messageId}`;
+
+export function attachmentSubmission(text: string, attachments: DraftAttachment[]) {
+  const readyAttachments = attachments.filter((attachment) => attachment.status === "ready");
+  return {
+    readyAttachments,
+    canSubmit: readyAttachments.length === attachments.length && hasMessageContent(text, readyAttachments.length),
+  };
+}
 
 type PanelView = { open: boolean; artifactId?: string; version?: number; diff?: boolean; diffBase?: number };
 type WorkbenchState = {
@@ -52,7 +64,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     const draft = update(previous);
     if (draft === previous) return state;
     const attachmentDrafts = { ...state.attachmentDrafts };
-    if (draft.files.length || draft.error) attachmentDrafts[key] = draft;
+    if (draft.attachments.length || draft.error) attachmentDrafts[key] = draft;
     else delete attachmentDrafts[key];
     return { attachmentDrafts };
   }),
@@ -62,9 +74,14 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     const composerText = { ...state.composerText };
     const attachmentDrafts = { ...state.attachmentDrafts };
     delete panels[id];
-    delete composerText[id];
-    delete attachmentDrafts[id];
+    const key = conversationDraftKey(id);
+    delete composerText[key];
+    delete attachmentDrafts[key];
     for (const artifactId of artifactIds) delete drafts[artifactId];
     return { panels, drafts, composerText, attachmentDrafts };
   }),
 }));
+
+export function useAttachmentDraft(key?: string) {
+  return useWorkbench((state) => (key === undefined ? undefined : state.attachmentDrafts[key]) ?? emptyAttachmentDraft);
+}

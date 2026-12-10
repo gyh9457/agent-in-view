@@ -97,8 +97,8 @@ function TextPreview({ attachment }: { attachment: AttachmentReference }) {
   }
 
   return <>
-    {isPending && <p role="status">正在加载文件…</p>}
-    {isError && <p role="alert">文件不可用，无法预览。</p>}
+    {isPending && <p role="status">正在加载附件…</p>}
+    {isError && <p role="alert">附件不可用，无法预览。</p>}
     {data !== undefined && <pre><code>{data}</code></pre>}
     <div className="actions">
       {copyStatus === "copied" && <span role="status">已复制</span>}

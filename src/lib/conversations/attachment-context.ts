@@ -1,5 +1,6 @@
 import type { FilePart, TextPart, UIMessage } from "ai";
 import type { createAttachmentStore } from "./attachment-store";
+import { attachmentMime } from "./attachment-rules";
 import { isAttachmentPart, type AttachmentPart, type AttachmentReference } from "./contracts";
 import { attachmentTextTokenLimit, estimatedInput, estimateTokens, textPrefix } from "./context-budget";
 
@@ -27,10 +28,10 @@ function escapeClosingTag(text: string) {
   return text.replace(/<\/(?=attachment\b)/gi, "&lt;/");
 }
 
-function textBlock(file: AttachmentReference, body: string, characters?: number) {
-  const header = '<attachment name="' + escapeAttribute(file.filename) + '" mediaType="' +
-    escapeAttribute(file.mediaType) + '" truncated="' + (characters !== undefined) + '">\n';
-  const notice = characters === undefined ? "" : "\n[已截断：原始 " + file.sizeBytes + " 字节，仅展示前 " + characters + " 字符]";
+function textBlock(attachment: AttachmentReference, body: string, characters?: number) {
+  const header = '<attachment name="' + escapeAttribute(attachment.filename) + '" mediaType="' +
+    escapeAttribute(attachment.mediaType) + '" truncated="' + (characters !== undefined) + '">\n';
+  const notice = characters === undefined ? "" : "\n[已截断：原始 " + attachment.sizeBytes + " 字节，仅展示前 " + characters + " 字符]";
   return header + escapeClosingTag(body) + notice + "\n</attachment>";
 }
 
@@ -40,7 +41,7 @@ export async function readAttachmentText(store: AttachmentStore, history: UIMess
     if (part.data.kind !== "text") continue;
     signal?.throwIfAborted();
     const bytes = await readAttachment(store, part.data);
-    // Keep one extra code unit so even ASCII text beyond the per-file cap is marked as truncated.
+    // Keep one extra code unit so even ASCII text beyond the per-attachment cap is marked as truncated.
     if (bytes) text.set(part, new TextDecoder().decode(bytes).slice(0, attachmentTextTokenLimit * 4 + 1));
   }
   return text;
@@ -57,17 +58,17 @@ export function planAttachmentText(history: UIMessage[], contents: AttachmentTex
   for (const cost of reserved) remaining -= cost;
 
   for (const [index, part] of references.entries()) {
-    const file = part.data;
+    const attachment = part.data;
     const content = contents.get(part);
-    let text = unavailable(file);
+    let text = unavailable(attachment);
     if (content !== undefined) {
       const budget = Math.max(0, Math.min(remaining, attachmentTextTokenLimit));
       const count = (value: string) => estimateTokens(escapeClosingTag(value));
       if (count(content) <= budget) {
-        text = textBlock(file, content);
+        text = textBlock(attachment, content);
       } else {
         const prefix = textPrefix(content, budget, count);
-        text = textBlock(file, prefix, Array.from(prefix).length);
+        text = textBlock(attachment, prefix, Array.from(prefix).length);
       }
     }
     remaining += reserved[index] - estimateTokens(text);
@@ -81,13 +82,13 @@ export async function expandAttachments(store: AttachmentStore, history: UIMessa
 ) {
   const expanded = new Map<AttachmentPart, TextPart | FilePart>(text);
   for (const part of attachmentReferences(history)) {
-    const file = part.data;
-    if (file.kind !== "image") continue;
+    const attachment = part.data;
+    if (attachment.kind !== "image") continue;
     signal.throwIfAborted();
-    const bytes = await readAttachment(store, file);
-    const mediaType = file.mediaType.split(";")[0].trim();
-    expanded.set(part, bytes ? { type: "file", data: bytes, mediaType, filename: file.filename } :
-      { type: "text", text: unavailable(file) });
+    const bytes = await readAttachment(store, attachment);
+    const mediaType = attachmentMime(attachment.mediaType);
+    expanded.set(part, bytes ? { type: "file", data: bytes, mediaType, filename: attachment.filename } :
+      { type: "text", text: unavailable(attachment) });
   }
   return expanded;
 }

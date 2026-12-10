@@ -153,36 +153,64 @@ test("isolates pending drafts between new and saved conversations", async ({ pag
   await expect(draft.getByRole("listitem")).toHaveCount(1);
 });
 
-test("blocks sending pending or failed uploads and displays file validation errors", async ({ page }) => {
+test("prevalidates selected, dropped, and pasted attachments and blocks pending or failed ones", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("textbox", { name: "输入消息" }).fill("check validation");
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("check validation");
   const picker = page.getByLabel("选择附件");
   const send = page.getByRole("button", { name: "发送" });
   const draft = page.getByRole("list", { name: "待发送附件" });
   let finishUpload!: () => void;
   const uploading = new Promise<void>((resolve) => { finishUpload = resolve; });
+  let uploadRequests = 0;
   await page.route("**/api/attachments", async (route) => {
+    uploadRequests += 1;
     await uploading;
     await route.continue();
   });
   await picker.setInputFiles({ name: "unsupported.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF") });
+  await expect(draft.getByRole("alert")).toHaveText("不支持此附件类型。");
+  await expect(send).toBeDisabled();
+  await draft.getByRole("button", { name: "移除 unsupported.pdf" }).click();
+
+  const oversizedText = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["A".repeat(1024 * 1024 + 1)], "large.txt", { type: "text/plain" }));
+    return transfer;
+  });
+  await composer.dispatchEvent("drop", { dataTransfer: oversizedText });
+  await expect(draft.getByRole("alert")).toHaveText("附件大小不能超过 1 MB。");
+  await draft.getByRole("button", { name: "移除 large.txt" }).click();
+
+  await composer.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([new Uint8Array(5 * 1024 * 1024 + 1)], "large.png", { type: "image/png" }));
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(draft.getByRole("alert")).toHaveText("附件大小不能超过 5 MB。");
+  await draft.getByRole("button", { name: "移除 large.png" }).click();
+  await expect(send).toBeEnabled();
+  expect(uploadRequests).toBe(0);
+
+  await picker.setInputFiles({ ...notes, name: "invalid.md", buffer: Buffer.from([0xc3, 0x28]) });
   try {
     await expect(draft.getByText("上传中…")).toBeVisible();
     await expect(send).toBeDisabled();
   } finally {
     finishUpload();
   }
-  await expect(draft.getByRole("alert")).toHaveText("不支持此附件类型。");
+  await expect(draft.getByRole("alert")).toHaveText("文本附件必须是有效的 UTF-8 文本。");
   await expect(send).toBeDisabled();
-  await draft.getByRole("button", { name: "移除 unsupported.pdf" }).click();
+  await draft.getByRole("button", { name: "移除 invalid.md" }).click();
   await expect(send).toBeEnabled();
 
   await picker.setInputFiles(Array.from({ length: 6 }, (_, index) => ({ ...notes, name: "notes-" + index + ".md" })));
   await expect(page.getByText("单条消息最多添加 5 个附件。", { exact: true })).toBeVisible();
   await expect(draft.getByText("已就绪", { exact: true })).toHaveCount(5);
+  expect(uploadRequests).toBe(6);
   await page.route("**/api/attachments/*", (route) => route.fulfill({ status: 404 }));
   await draft.getByRole("button", { name: "预览 notes-0.md" }).click();
-  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText("文件不可用，无法预览。");
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText("附件不可用，无法预览。");
 });
 
 test("reuses the original image reference and lightbox in a regenerated branch", async ({ page }) => {
