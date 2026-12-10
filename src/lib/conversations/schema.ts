@@ -1,7 +1,7 @@
 import type { UIMessage, UIMessageChunk } from "ai";
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, BranchKind, RunStatus } from "./contracts";
+import type { ApprovalKind, ApprovalResult, ApprovalStatus, ArtifactKind, AttachmentKind, BranchKind, RunStatus } from "./contracts";
 
 export const conversations = sqliteTable("conversations", {
   id: text().primaryKey(),
@@ -20,6 +20,16 @@ export const messages = sqliteTable("messages", {
   conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
   message: text({ mode: "json" }).$type<UIMessage>().notNull(),
 }, (table) => [index("messages_conversation_position").on(table.conversationId, table.position)]);
+
+export const attachments = sqliteTable("attachments", {
+  id: text().primaryKey(),
+  sha256: text().notNull(),
+  kind: text().$type<AttachmentKind>().notNull(),
+  filename: text().notNull(),
+  mediaType: text("media_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  createdAt: text("created_at").notNull(),
+});
 
 export const runs = sqliteTable("runs", {
   id: text().primaryKey(),

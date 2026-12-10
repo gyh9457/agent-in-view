@@ -31,6 +31,10 @@ export function openConversationDatabase(filename: string) {
       message TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS messages_conversation_position ON messages(conversation_id, position);
+    CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL, filename TEXT NOT NULL,
+      media_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
       status TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, error TEXT, retry INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL

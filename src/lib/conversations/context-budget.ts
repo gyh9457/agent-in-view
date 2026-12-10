@@ -1,8 +1,10 @@
 import { isToolUIPart, type UIMessage } from "ai";
-import type { ContextUsage } from "./contracts";
+import { isAttachmentPart, type ContextUsage } from "./contracts";
 
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 const truncation = " […]";
+export const attachmentTextTokenLimit = 4_000;
+export const imageAttachmentTokens = 1_000;
 
 export function estimateTokens(text: string) {
   const wide = text.match(cjk)?.length ?? 0;
@@ -18,18 +20,22 @@ export function contextBudget() {
   };
 }
 
-export function clipText(text: string, budget: number) {
-  if (estimateTokens(text) <= budget) return text;
-  const markerTokens = estimateTokens(truncation);
-  if (budget < markerTokens) return "";
+export function textPrefix(text: string, budget: number, count = estimateTokens) {
   let low = 0;
   let high = text.length;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (estimateTokens(text.slice(0, middle)) + markerTokens <= budget) low = middle;
+    if (count(text.slice(0, middle)) <= budget) low = middle;
     else high = middle - 1;
   }
-  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "") + truncation;
+  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+export function clipText(text: string, budget: number) {
+  if (estimateTokens(text) <= budget) return text;
+  const markerTokens = estimateTokens(truncation);
+  if (budget < markerTokens) return "";
+  return textPrefix(text, budget - markerTokens) + truncation;
 }
 
 export function modelHistory(messages: UIMessage[], contextWindow: number) {
@@ -44,15 +50,19 @@ export function modelHistory(messages: UIMessage[], contextWindow: number) {
         const output = typeof part.output === "string" ? part.output : JSON.stringify(part.output) ?? "";
         return [estimateTokens(output) > toolBudget ? { ...part, output: clipText(output, toolBudget) } : part];
       }
-      return part.type.startsWith("data-") ? [] : [part];
+      return part.type.startsWith("data-") && !isAttachmentPart(part) ? [] : [part];
     }),
   })).filter((message) => message.parts.length > 0);
 }
 
 export function messageTokens(message: UIMessage) {
-  return 4 + message.parts.reduce((sum, part) => sum + estimateTokens(
-    part.type === "text" || part.type === "reasoning" ? part.text : JSON.stringify(part),
-  ), 0);
+  return 4 + message.parts.reduce((sum, part) => {
+    if (isAttachmentPart(part)) {
+      return sum + (part.data.kind === "image" ? imageAttachmentTokens :
+        Math.min(attachmentTextTokenLimit, Math.ceil(part.data.sizeBytes / 4)) + estimateTokens(part.data.filename + part.data.mediaType));
+    }
+    return sum + estimateTokens(part.type === "text" || part.type === "reasoning" ? part.text : JSON.stringify(part));
+  }, 0);
 }
 
 export function estimatedInput(system: string, history: UIMessage[]) {
@@ -95,7 +105,8 @@ export function fitHistory(history: UIMessage[], budget: number) {
   // A retry may have a large partial assistant reply after the triggering user.
   const user = tail.find(({ role }) => role === "user");
   if (!user) return [];
-  let remaining = Math.max(0, budget - 4);
+  const images = user.parts.filter((part) => isAttachmentPart(part) && part.data.kind === "image").length;
+  let remaining = Math.max(0, budget - 4 - images * imageAttachmentTokens);
   const parts = user.parts.map((part) => {
     if (part.type !== "text") return part;
     const text = clipText(part.text, remaining);

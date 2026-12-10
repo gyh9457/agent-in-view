@@ -3,10 +3,19 @@ import type { UIMessage, UIMessageChunk } from "ai";
 
 export const maxMessageLength = 32_000;
 export const messageText = z.string().trim().min(1).max(maxMessageLength);
-export const createConversation = z.strictObject({ firstMessage: messageText });
+export const attachmentIdsInput = z.array(z.uuid()).max(5).transform((ids) => [...new Set(ids)]);
+const optionalMessageText = z.string().trim().max(maxMessageLength).default("");
+export const createConversation = z.strictObject({
+  firstMessage: optionalMessageText,
+  attachmentIds: attachmentIdsInput.optional(),
+}).refine(({ firstMessage, attachmentIds }) => firstMessage.length > 0 || Boolean(attachmentIds?.length));
 export const renameConversation = z.strictObject({ title: z.string().trim().min(1).max(120) });
 const messageId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
-export const sendMessage = z.strictObject({ text: messageText, messageId: messageId.optional() });
+export const sendMessage = z.strictObject({
+  text: optionalMessageText,
+  messageId: messageId.optional(),
+  attachmentIds: attachmentIdsInput.optional(),
+}).refine(({ text, attachmentIds }) => text.length > 0 || Boolean(attachmentIds?.length));
 export const createBranch = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("edit"), sourceMessageId: messageId, text: messageText }),
   z.strictObject({ kind: z.literal("regenerate"), sourceMessageId: messageId }),
@@ -29,6 +38,22 @@ export const saveArtifactInput = z.strictObject({
   title: artifactTitle, content: artifactContent, expectedVersion: z.number().int().positive(),
 });
 export const updateArtifactInput = saveArtifactInput.extend({ artifactId: z.uuid() });
+
+export type AttachmentKind = "image" | "text";
+export type AttachmentReference = {
+  id: string;
+  kind: AttachmentKind;
+  filename: string;
+  mediaType: string;
+  sizeBytes: number;
+  url: string;
+};
+export type Attachment = AttachmentReference & { createdAt: string };
+export type AttachmentPart = { type: "data-attachment"; data: AttachmentReference };
+
+export function isAttachmentPart(part: UIMessage["parts"][number]): part is AttachmentPart {
+  return part.type === "data-attachment";
+}
 
 export type ArtifactKind = "markdown" | "code";
 export type ArtifactSummary = {

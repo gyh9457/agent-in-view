@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { MockLanguageModelV3 } from "ai/test";
 import { setTimeout as delay } from "node:timers/promises";
-import { estimateTokens } from "../../src/lib/conversations/context-budget";
+import { estimateTokens, imageAttachmentTokens } from "../../src/lib/conversations/context-budget";
 
 const finish = {
   type: "finish",
@@ -10,6 +11,39 @@ const finish = {
     outputTokens: { total: 1, text: 1, reasoning: 0 },
   },
 } as const;
+
+type Prompt = Parameters<MockLanguageModelV3["doStream"]>[0]["prompt"];
+
+function inspectAttachments(prompt: Prompt) {
+  const files = [];
+  for (const message of prompt) {
+    if (message.role !== "user") continue;
+    for (const part of message.content) {
+      if (part.type === "file" && part.mediaType.startsWith("image/") && part.data instanceof Uint8Array) {
+        files.push({
+          kind: "image", mediaType: part.mediaType, sizeBytes: part.data.byteLength,
+          sha256: createHash("sha256").update(part.data).digest("hex"),
+        });
+      }
+      if (part.type !== "text") continue;
+      const block = /^<attachment name="([^"]*)" mediaType="([^"]*)" truncated="(true|false)">\n([\s\S]*)\n<\/attachment>$/.exec(part.text);
+      if (block) {
+        const [, filename, mediaType, truncated, body] = block;
+        const marker = truncated === "true" ? /\n(\[已截断：[^\n]+\])$/.exec(body) : null;
+        const content = marker ? body.slice(0, marker.index) : body;
+        files.push({
+          kind: "text", filename, mediaType, truncated: truncated === "true",
+          characters: Array.from(content).length, sha256: createHash("sha256").update(content).digest("hex"),
+          ...(marker ? { notice: marker[1] } : {}),
+        });
+      }
+      if (part.text.startsWith("[附件 ") && part.text.endsWith(" 内容已不可用]")) {
+        files.push({ kind: "missing", text: part.text });
+      }
+    }
+  }
+  return JSON.stringify(files);
+}
 
 export function createFakeModel() {
   return new MockLanguageModelV3({
@@ -27,7 +61,7 @@ export function createFakeModel() {
     },
     async doStream({ prompt }) {
       const user = prompt.findLast((message) => message.role === "user");
-      const text = user?.content.map((part) => part.type === "text" ? part.text : "").join("") ?? "";
+      const text = user?.content.map((part) => part.type === "text" && !part.text.startsWith("<attachment ") && !part.text.startsWith("[附件 ") ? part.text : "").join("") ?? "";
       const last = prompt.at(-1);
       const lastTool = last?.role === "tool" ? last.content[0] : null;
       const toolOutput = lastTool?.type === "tool-result" ? lastTool.output : null;
@@ -42,7 +76,10 @@ export function createFakeModel() {
       const calls: { name: string; input: object }[] = [];
       const inputTokens = prompt.reduce((total, message) => total + (
         message.role === "system" ? estimateTokens(message.content) :
-          4 + message.content.reduce((sum, part) => sum + estimateTokens(part.type === "text" ? part.text : JSON.stringify(part)), 0)
+          4 + message.content.reduce((sum, part) => {
+            if (part.type === "file" && part.mediaType.startsWith("image/")) return sum + imageAttachmentTokens;
+            return sum + estimateTokens(part.type === "text" ? part.text : JSON.stringify(part));
+          }, 0)
       ), 0);
       const usage = {
         ...finish.usage,
@@ -132,6 +169,7 @@ export function createFakeModel() {
                 : text.startsWith("update artifact ") && artifact?.version ? "已保存为 v" + artifact.version
                 : text === "long transcript" ? Array.from({ length: 80 }, (_, index) => "第 " + (index + 1) + " 段").join("\n\n")
                 : text === "inspect context" ? "模型收到 " + prompt.filter(({ role }) => role !== "system").length + " 条消息"
+                : text === "inspect attachments" || text === "" ? inspectAttachments(prompt)
                 : text === "inspect tool history" ? JSON.stringify({
                   call: prompt.some((message) => message.role === "assistant" && message.content.some(
                     (part) => part.type === "tool-call" && part.toolCallId === "historical-tool",

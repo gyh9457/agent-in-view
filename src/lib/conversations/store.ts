@@ -3,9 +3,10 @@ import type Database from "better-sqlite3";
 import { and, asc, desc, eq, gt, lt, lte, isNotNull, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { UIMessage, UIMessageChunk } from "ai";
-import type { BranchInput, CompactionCheckpoint, CompactionEvent, Run, RunStatus } from "./contracts";
+import type { AttachmentPart, BranchInput, CompactionCheckpoint, CompactionEvent, Run, RunStatus } from "./contracts";
 import { createApprovalStore } from "./approval-store";
 import { createArtifactStore } from "./artifact-store";
+import { attachmentReference, createAttachmentStore } from "./attachment-store";
 import { RequestError } from "./http";
 import { estimateTokens, type InputTokenCalibration } from "./context-budget";
 import { approvals, compactionCheckpoints, conversations, messages, runs, runEvents } from "./schema";
@@ -16,6 +17,7 @@ function conversationTitle(text: string) {
 
 export function createStore(sqlite: Database.Database) {
   const db = drizzle(sqlite);
+  const attachments = createAttachmentStore(db, sqlite.memory ? ":memory:" : sqlite.name);
   type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
   function getConversation(id: string) {
@@ -50,14 +52,20 @@ export function createStore(sqlite: Database.Database) {
     return run;
   }
 
-  function addUserMessage(tx: Transaction, id: string, text: string, messageId: string = randomUUID()) {
+  function attachmentParts(ids: string[] = []): AttachmentPart[] {
+    return ids.map((id) => {
+      const row = attachments.get(id);
+      if (!row) throw new RequestError(400, "找不到消息中的附件。");
+      return { type: "data-attachment", data: attachmentReference(row) };
+    });
+  }
+
+  function addUserMessage(tx: Transaction, id: string, text: string, messageId: string = randomUUID(), files: AttachmentPart[] = []) {
     if (tx.select({ id: messages.id }).from(messages).where(eq(messages.id, messageId)).get()) {
       throw new RequestError(409, "这条消息已存在，请恢复会话。");
     }
-    tx.insert(messages).values({
-      id: messageId, conversationId: id,
-      message: { id: messageId, role: "user", parts: [{ type: "text", text }] },
-    }).run();
+    const parts: UIMessage["parts"] = text ? [{ type: "text", text }, ...files] : files;
+    tx.insert(messages).values({ id: messageId, conversationId: id, message: { id: messageId, role: "user", parts } }).run();
   }
 
   function startRun(tx: Transaction, id: string, retry = false) {
@@ -93,17 +101,19 @@ export function createStore(sqlite: Database.Database) {
   return {
     ...approvalStore,
     ...artifactStore,
+    attachments,
+    attachmentParts,
     list() {
       return db.select().from(conversations).orderBy(desc(conversations.updatedAt), desc(conversations.id)).all();
     },
-    create(firstMessage: string) {
+    create(firstMessage: string, files: AttachmentPart[] = []) {
       return db.transaction((tx) => {
         const id = randomUUID();
         const now = new Date().toISOString();
         const conversation = tx.insert(conversations).values({
-          id, title: conversationTitle(firstMessage), createdAt: now, updatedAt: now,
+          id, title: conversationTitle(firstMessage || files[0]?.data.filename || ""), createdAt: now, updatedAt: now,
         }).returning().get();
-        addUserMessage(tx, id, firstMessage);
+        addUserMessage(tx, id, firstMessage, undefined, files);
         const run = startRun(tx, id);
         return { conversation: { ...conversation, activeRunId: run.id }, run };
       }, { behavior: "immediate" });
@@ -154,7 +164,7 @@ export function createStore(sqlite: Database.Database) {
     },
     getRun,
     getConversation,
-    begin(id: string, text?: string, messageId?: string) {
+    begin(id: string, text?: string, messageId?: string, files: AttachmentPart[] = []) {
       return db.transaction((tx) => {
         if (text === undefined) {
           const last = tx.select().from(runs).where(eq(runs.conversationId, id)).orderBy(desc(sql`rowid`)).get();
@@ -163,7 +173,7 @@ export function createStore(sqlite: Database.Database) {
           }
         }
         const run = startRun(tx, id, text === undefined);
-        if (text !== undefined) addUserMessage(tx, id, text, messageId);
+        if (text !== undefined) addUserMessage(tx, id, text, messageId, files);
         return run;
       }, { behavior: "immediate" });
     },

@@ -10,6 +10,14 @@ AI SDK 输出作为原生 `UIMessage` chunk 落入 `run_events`，事件以 `(ru
 
 `POST /api/conversations/[id]/stop` 需要指定 `runId`。停止、模型失败和工具失败都保留当时已有的消息和产物。显式重试开启新的轮次，模型可继续使用会话中已保存的结果。服务进程退出会终止进程内执行，重启后会将遗留轮次标为失败，并恢复已持久化的事件前缀。
 
+## 消息附件
+
+`POST /api/attachments` 返回附件 ID、文件名、类型、MIME、大小、读取地址和上传时间。`POST /api/conversations` 和 `POST /api/conversations/[id]/chat` 接受最多 5 个 `attachmentIds`，按首次出现的顺序去重。每个 ID 都必须存在。文本可省略或为空白，此时至少需引用一个附件，首条纯附件消息以首个文件名生成会话标题。
+
+会话快照中的用户消息通过 `data-attachment` 分片返回附件引用。文件正文和图像字节单独存于数据库同级的 `attachments/`，按 SHA-256 命名，删除会话时保留。通过 `GET /api/attachments/[id]` 读取原文件，文本附件以 `text/plain; charset=utf-8` 响应。缺失的附件返回 `404`。
+
+执行轮次准备好上下文后，从本地读取仍在上下文中的附件。图片以原始字节送入模型，文本以带文件名、MIME 和截断状态的 `<attachment>` 块送入模型，正文最多约 4,000 Token，并受当前剩余输入预算约束。缺失的文件以 `[附件 <filename> 内容已不可用]` 代替。展开后的输入仅保留在本轮执行中，快照和 SSE 仍使用原有消息与事件协议。
+
 ## 上下文预算与压缩
 
 轮次启动时，服务端根据系统提示词、最新压缩检查点和边界后的持久化消息估算输入 Token。系统提示词中的产物目录按更新时间优先列出产物，最多占用约四分之一的窗口预算，超出时注明省略数量。估算器区分中日韩字符与其他字符。最近一个已完成轮次在同一检查点下的首步实际 `usage.inputTokens` 可校准估算，再加减此后的估算变化。默认窗口为 `128000` Token，由 `OPENAI_CONTEXT_WINDOW` 配置。默认触发比例为 `0.8`，由 `OPENAI_COMPACTION_THRESHOLD` 配置。摘要模型使用 `OPENAI_COMPACTION_MODEL`，未配置时沿用 `OPENAI_MODEL`。

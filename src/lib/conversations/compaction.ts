@@ -118,5 +118,6 @@ export async function prepareContext(store: ConversationStore, run: Run, signal:
       publish({ status: "failed", reason: "上下文压缩失败，已按预算保留近期消息并继续回复。" });
     }
   }
-  return { checkpoint, system, history: fitHistory(history, inputBudget - estimateTokens(system) - overhead) };
+  const availableInput = inputBudget - overhead;
+  return { checkpoint, system, availableInput, history: fitHistory(history, availableInput - estimateTokens(system)) };
 }

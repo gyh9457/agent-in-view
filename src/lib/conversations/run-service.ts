@@ -1,7 +1,8 @@
 import { convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse, readUIMessageStream, stepCountIs, streamText, type LanguageModel, type UIMessage, type UIMessageChunk } from "ai";
-import { deleteLibraryItemInput, type ConversationSnapshot, type DecisionInput, type Run, type RunEvent } from "./contracts";
+import { deleteLibraryItemInput, isAttachmentPart, type ConversationSnapshot, type DecisionInput, type Run, type RunEvent } from "./contracts";
 import { conversationSystem, modelStepTimeout, prepareContext, readContext } from "./compaction";
 import { estimatedInput, type InputTokenCalibration } from "./context-budget";
+import { expandAttachments } from "./attachment-context";
 import { conversationTools } from "./tools";
 import { RequestError } from "./http";
 import type { ConversationStore } from "./store";
@@ -46,8 +47,9 @@ export class RunService {
     };
     try {
       publish({ type: "start", messageId: run.id });
-      const { history, system, checkpoint } = await prepareContext(this.store, run, abort.signal,
+      const { history, system, checkpoint, availableInput } = await prepareContext(this.store, run, abort.signal,
         (data) => publish({ type: "data-compaction", data, transient: true }), () => this.wake(state));
+      const attachments = await expandAttachments(this.store.attachments, history, system, availableInput, abort.signal);
       let steps = 0;
       let resumedAfterApproval = false;
       let pendingHistory = history;
@@ -61,7 +63,10 @@ export class RunService {
           model,
           tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
           system: prompt,
-          messages: await convertToModelMessages(pendingHistory, { ignoreIncompleteToolCalls: true }),
+          messages: await convertToModelMessages(pendingHistory, {
+            ignoreIncompleteToolCalls: true,
+            convertDataPart: (part) => isAttachmentPart(part) ? attachments.get(part) : undefined,
+          }),
           abortSignal: abort.signal,
           stopWhen: stepCountIs(budget),
           timeout: { stepMs: modelStepTimeout },

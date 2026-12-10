@@ -9,10 +9,11 @@ export function GET() {
 
 export function POST(request: Request) {
   return handle(async () => {
-    const { firstMessage } = await readBody(request, createConversation);
-    const model = await getModel();
+    const { firstMessage, attachmentIds } = await readBody(request, createConversation);
     const service = getService();
-    const { conversation, run } = service.store.create(firstMessage);
+    const files = service.store.attachmentParts(attachmentIds);
+    const model = await getModel();
+    const { conversation, run } = service.store.create(firstMessage, files);
     service.launch(run, model);
     return Response.json(conversation, { status: 201 });
   });
