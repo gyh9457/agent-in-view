@@ -2,9 +2,9 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+export async function api<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
-    method,
+    method, signal,
     ...(body === undefined ? {} : {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -25,3 +25,5 @@ export const conversationArtifactsKey = (id: string) => ["artifact", id];
 export const artifactKey = (id: string, artifactId: string) => ["artifact", id, artifactId];
 export const conversationSnapshotsKey = ["conversation"];
 export const conversationKey = (id: string) => [...conversationSnapshotsKey, id];
+
+export const runTraceKey = (id: string, runId: string) => ["run-trace", id, runId];

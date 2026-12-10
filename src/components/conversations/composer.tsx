@@ -1,19 +1,22 @@
 "use client";
 
-import { useRef, type FormEvent } from "react";
+import { useRef, type FormEvent, type ComponentProps } from "react";
 import { ArrowUp, Square } from "lucide-react";
 import { maxMessageLength, type AttachmentReference } from "@/lib/conversations/contracts";
 import { Button } from "@/components/ui/button";
+import { ModelPicker } from "./model-picker";
 import { AttachmentInput } from "./attachment-input";
 import { attachmentSubmission, useAttachmentDraft, useWorkbench } from "./ui-state";
 
 export type ComposerSubmission = { text: string; attachments: AttachmentReference[]; onAccepted: () => void };
 
-export function Composer({ draftKey, send, busy, stop }: {
+export function Composer({ draftKey, send, busy, stop, modelPicker, blocked }: {
   draftKey: string;
   send: (submission: ComposerSubmission) => void;
   busy: boolean;
   stop?: () => void;
+  modelPicker: ComponentProps<typeof ModelPicker>;
+  blocked?: boolean;
 }) {
   const value = useWorkbench((state) => state.composerText[draftKey] ?? "");
   const setValue = useWorkbench((state) => state.setComposerText);
@@ -23,7 +26,7 @@ export function Composer({ draftKey, send, busy, stop }: {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || composing.current || !canSend) return;
+    if (busy || blocked || composing.current || !canSend) return;
     const submittedKeys = new Set(readyAttachments.map(({ key }) => key));
     send({
       text: value.trim(),
@@ -39,9 +42,11 @@ export function Composer({ draftKey, send, busy, stop }: {
   }
 
   return <form className="composer" onSubmit={submit}>
-    <AttachmentInput draftKey={draftKey} actions={busy && stop
-      ? <Button type="button" onClick={stop}><Square size={15} />停止</Button>
-      : <Button type="submit" variant="primary" disabled={busy || !canSend}><ArrowUp size={15} />发送</Button>}>
+    <AttachmentInput draftKey={draftKey} actions={<>
+      <ModelPicker {...modelPicker} />
+      {busy && stop ? <Button type="button" onClick={stop}><Square size={15} />停止</Button>
+        : <Button type="submit" variant="primary" disabled={busy || blocked || !canSend}><ArrowUp size={15} />发送</Button>}
+    </>}>
       <textarea
         aria-label="输入消息"
         placeholder="你想一起做些什么？"
@@ -59,5 +64,7 @@ export function Composer({ draftKey, send, busy, stop }: {
         }}
       />
     </AttachmentInput>
+    {modelPicker.model?.supportsVision === false && readyAttachments.some(({ attachment }) => attachment.kind === "image") &&
+      <p className="composer-model-warning" role="status">当前模型不支持图片输入，请切换模型或移除图片。</p>}
   </form>;
 }

@@ -93,11 +93,11 @@ test("keeps inline approval actionable across refresh and resumes the same run",
 
 test("retains an artifact after failure and retries in place with a new run", async ({ page }) => {
   const id = await start(page, "fail after artifact");
-  await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "updateArtifact 失败" })).toBeVisible();
   const failed = await snapshot(page, id);
   expect(failed.artifacts).toHaveLength(1);
-  await page.getByRole("button", { name: "重试" }).click();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(page.getByText("已从已有产物继续")).toBeVisible();
   const recovered = await snapshot(page, id);
   expect(recovered.lastRun?.id).not.toBe(failed.lastRun?.id);

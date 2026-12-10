@@ -4,6 +4,11 @@ import { ApiError } from "./api";
 
 type Transport = ChatTransport<UIMessage>;
 
+function chatChunk(chunk: UIMessageChunk): UIMessageChunk {
+  // The service replays trace events during recovery but keeps them out of saved assistant messages.
+  return chunk.type === "data-trace" ? { ...chunk, id: "run-trace", transient: false } : chunk;
+}
+
 export class ConversationTransport implements Transport {
   readonly resumeStreamIsReplay = true;
   private subscription = new AbortController();
@@ -39,10 +44,11 @@ export class ConversationTransport implements Transport {
         const problem = await response.json().catch(() => null);
         throw new ApiError(response.status, problem?.error ?? "无法连接会话。");
       },
-      prepareSendMessagesRequest: ({ messages }) => {
+      prepareSendMessagesRequest: ({ messages, body }) => {
         const message = messages.at(-1);
         return {
           body: {
+            modelId: body?.modelId,
             messageId: message?.id,
             text: message?.parts.filter((part) => part.type === "text").map((part) => part.text).join(""),
             attachmentIds: message?.parts.filter(isAttachmentPart).map(({ data }) => data.id),
@@ -121,7 +127,7 @@ export class ConversationTransport implements Transport {
         let connection = initial;
         let retries = 0;
         try {
-          for (const { chunk } of prefix) controller.enqueue(chunk);
+          for (const { chunk } of prefix) controller.enqueue(chatChunk(chunk));
           while (!signal.aborted && !cancelled) {
             try {
               connection ??= await transport.reconnectToStream({ chatId, body: { runId, afterSeq: cursor } });
@@ -138,7 +144,7 @@ export class ConversationTransport implements Transport {
                   runId = eventRunId;
                   cursor = seq;
                   retries = 0;
-                  controller.enqueue(chunk);
+                  controller.enqueue(chatChunk(chunk));
                   if (chunk.type === "finish") { finished = true; break; }
                 }
               } finally {
