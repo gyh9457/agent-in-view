@@ -549,6 +549,39 @@ input:focus {
   background: linear-gradient(to top, var(--bg) 72%, rgba(252, 252, 253, 0));
 }
 
+.context-toolbar {
+  width: 100%;
+  max-width: 47rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.85rem;
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+}
+
+.context-usage {
+  display: inline-flex;
+  gap: 0.45rem;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-usage meter { width: 2.25rem; height: 0.65rem; }
+
+.compaction-notice { color: var(--ink); }
+
+.compaction-boundary {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 0.65rem 0.85rem;
+  color: var(--ink-secondary);
+}
+
+.compaction-boundary summary { cursor: pointer; font-size: 0.8rem; }
+.compaction-boundary .markdown { margin-top: 0.65rem; color: var(--ink); }
+
 .composer {
   width: 100%;
   max-width: 47rem;

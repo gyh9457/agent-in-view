@@ -40,7 +40,7 @@ test("protects the active run and resumes its persisted SSE suffix", async () =>
   expect(finished.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
 });
 
-test("validates request bodies and truncates persisted history to 20 model messages", async () => {
+test("validates request bodies and keeps all history within the context budget", async () => {
   vi.stubEnv("AGENT_IN_VIEW_DB", ":memory:");
   vi.stubEnv("AGENT_IN_VIEW_TEST_MODEL", "1");
   const list = await import("@/app/api/conversations/route");
@@ -62,7 +62,7 @@ test("validates request bodies and truncates persisted history to 20 model messa
     const response = await send("turn " + turn);
     expect(await response.text()).toContain("已收到：turn " + turn);
   }
-  expect(await (await send("inspect context")).text()).toContain("模型收到 20 条消息");
+  expect(await (await send("inspect context")).text()).toContain("模型收到 25 条消息");
 });
 
 test("returns an actionable configuration error when the model is unavailable", async () => {

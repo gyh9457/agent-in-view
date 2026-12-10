@@ -53,7 +53,12 @@ test("migrates existing conversations and keeps their branches after parent dele
         position INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
         conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, message TEXT NOT NULL
       );
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        status TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, error TEXT, retry INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+      );
       INSERT INTO conversations VALUES ('parent', 'Old conversation', NULL, '2026-01-01', '2026-01-01');
+      INSERT INTO runs (id, conversation_id, status, created_at) VALUES ('old-run', 'parent', 'completed', '2026-01-01');
       INSERT INTO messages (id, conversation_id, message) VALUES (
         'question', 'parent', '{"id":"question","role":"user","parts":[{"type":"text","text":"Old question"}]}'
       );
@@ -63,6 +68,7 @@ test("migrates existing conversations and keeps their branches after parent dele
     try {
       const store = createStore(migrated);
       expect(store.list()[0]).toMatchObject({ id: "parent", parentConversationId: null });
+      expect(store.recover("parent")).toMatchObject({ compactionCheckpoints: [], lastRun: { inputTokens: null } });
       expect(migrated.pragma("index_list('conversations')")).toContainEqual(expect.objectContaining({ name: "conversations_parent" }));
       const { conversation } = store.branch("parent", { kind: "edit", sourceMessageId: "question", text: "New question" });
       expect(store.recover(conversation.id).parentConversation).toEqual({ id: "parent", title: "Old conversation" });
@@ -73,6 +79,15 @@ test("migrates existing conversations and keeps their branches after parent dele
       });
     } finally {
       migrated.close();
+    }
+    const reopened = openConversationDatabase(filename);
+    try {
+      const store = createStore(reopened);
+      const { conversation, run } = store.create("After migration");
+      store.finish(run, "completed", null, undefined, { inputTokens: 100, estimatedInputTokens: 90 });
+      expect(store.recover(conversation.id).lastRun?.inputTokens).toBe(100);
+    } finally {
+      reopened.close();
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });

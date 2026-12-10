@@ -16,6 +16,8 @@ export default defineConfig({
       OPENAI_API_KEY: "",
       AGENT_IN_VIEW_E2E: "1",
       AGENT_IN_VIEW_TEST_MODEL: "1",
+      OPENAI_CONTEXT_WINDOW: "1200",
+      OPENAI_COMPACTION_THRESHOLD: "0.8",
       AGENT_IN_VIEW_DB: `test-results/playwright-${randomUUID()}.db`,
       NEXT_TELEMETRY_DISABLED: "1",
     },
