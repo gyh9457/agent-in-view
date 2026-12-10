@@ -2,6 +2,7 @@
 
 import { useChat } from "@ai-sdk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { generateId, type UIMessage } from "ai";
 import { ArrowDown, GitBranch, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -14,11 +15,12 @@ import { useCompactLayout } from "./media";
 import { ToolPart } from "./tool-part";
 import { useWorkbench } from "./ui-state";
 import { Button } from "@/components/ui/button";
-import { maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
+import { isAttachmentPart, maxMessageLength, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
 import { api, artifactKey, conversationKey, conversationListKey } from "./api";
-import { Composer } from "./composer";
+import { Composer, type ComposerSubmission } from "./composer";
 import { ConversationTransport } from "./chat-transport";
+import { AttachmentCard } from "./attachment-preview";
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
   return <Shell conversationId={id}>{id ? <SavedConversation key={id} id={id} configurationHint={configurationHint} /> : <NewConversation configurationHint={configurationHint} />}</Shell>;
@@ -28,15 +30,19 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
   const router = useRouter();
   const client = useQueryClient();
   const create = useMutation({
-    mutationFn: (text: string) => api<Conversation>("/api/conversations", "POST", { firstMessage: text }),
-    onSuccess: ({ id }) => {
+    mutationFn: ({ text, attachments }: ComposerSubmission) => api<Conversation>("/api/conversations", "POST", {
+      firstMessage: text,
+      attachmentIds: attachments.map(({ id }) => id),
+    }),
+    onSuccess: ({ id }, { onAccepted }) => {
+      onAccepted();
       void client.invalidateQueries({ queryKey: conversationListKey });
       router.push("/c/" + id);
     },
   });
   return <main className="new-conversation">
     <h1>新会话</h1>
-    <Composer send={create.mutate} busy={create.isPending || create.isSuccess} />
+    <Composer draftKey="__new__" send={create.mutate} busy={create.isPending || create.isSuccess} />
     {create.isError ? <p role="alert">{create.error.message}</p> : configurationHint && <p role="status">{configurationHint}</p>}
   </main>;
 }
@@ -185,6 +191,22 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     setShowScroll(false);
   }
 
+  function send({ text, attachments, onAccepted }: ComposerSubmission) {
+    const messageId = generateId();
+    const parts: UIMessage["parts"] = text ? [{ type: "text", text }] : [];
+    for (const attachment of attachments) parts.push({ type: "data-attachment", data: attachment });
+    let accepted = false;
+    transport.expectAcceptance(messageId, () => {
+      accepted = true;
+      onAccepted();
+    });
+    setLiveCompaction(undefined);
+    scrollToBottom();
+    void sendMessage({ id: messageId, parts }).finally(() => {
+      if (!accepted) setMessages((messages) => messages.filter(({ id }) => id !== messageId));
+    });
+  }
+
   return <Group className="chat-layout" orientation="horizontal">
     <Panel id="conversation" minSize={compact ? 0 : "20rem"}><main className="conversation-chat">
     <header className="chat-heading">
@@ -222,9 +244,13 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
                 <Button type="button" disabled={branchBusy} onClick={() => { setEditing(null); branch.reset(); }}>取消</Button>
                 <Button type="submit" variant="primary" disabled={branchBusy || !editing.text.trim()}>发送为新分支</Button>
               </div>
-            </form> : <>{message.parts.map((part, index) => part.type === "text" ? <div className="markdown" key={index}>
-              <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
-            </div> : <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact} />)}
+            </form> : <>{message.parts.map((part, index) => {
+              if (part.type === "text") return <div className="markdown" key={index}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
+              </div>;
+              if (isAttachmentPart(part)) return <AttachmentCard key={part.data.id} attachment={part.data} />;
+              return <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact} />;
+            })}
               {message.role === "user" && savedMessageIds.has(message.id) && <Button className="message-action" variant="ghost" disabled={branchBusy}
                 onClick={() => {
                   branch.reset();
@@ -269,11 +295,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={snapshot.contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer busy={busy} send={(text) => {
-        setLiveCompaction(undefined);
-        scrollToBottom();
-        void sendMessage({ text });
-      }} stop={() => stop.mutate()} />
+      <Composer draftKey={id} busy={busy} send={send} stop={() => stop.mutate()} />
       {!busy && configurationHint && <p role="status">{configurationHint}</p>}
     </div>
     </main></Panel>
