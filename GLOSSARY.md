@@ -39,3 +39,7 @@ _Avoid_：Context Pruning、Truncation、History Compression
 **压缩检查点（Compaction Checkpoint）**：
 每次 **上下文压缩** 在特定历史消息边界处生成的不可变摘要快照，用于替代该边界之前的历史消息拼装后续模型上下文，并支持 **分支会话** 按分叉点回溯继承。
 _Avoid_：Summary Snapshot、Memory Node、Compaction Record
+
+**附件（Attachment）**：
+由用户上传并附着在 **会话** 用户消息上的不可变只读输入文件（图片或纯文本/代码），用于向模型补充上下文并在 **分支会话** 中安全复用，与 Agent 生成且可迭代编辑的 **产物** 区分。
+_Avoid_：File、Upload、Media、Asset
