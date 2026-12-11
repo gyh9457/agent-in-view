@@ -936,6 +936,12 @@ input:focus {
   padding: 0.65rem 1rem 0;
 }
 
+.button.artifact-action {
+  min-height: 1.875rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.78rem;
+}
+
 .artifact-panel > footer {
   display: flex;
   justify-content: flex-end;
@@ -980,12 +986,32 @@ input:focus {
 }
 
 .artifact-preview {
-  overflow: auto;
-  overflow-wrap: anywhere;
-  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 3.5rem;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--bg);
+}
+
+.artifact-preview-content {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 1rem;
+}
+
+.artifact-quote-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
 }
 
 .artifact-preview pre,
@@ -996,6 +1022,68 @@ input:focus {
   line-height: 1.6;
   white-space: pre-wrap;
   margin: 0;
+}
+
+.artifact-code-block {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.markdown .artifact-code-block {
+  margin-block: 0.65rem;
+}
+
+.artifact-code-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0.4rem 0.2rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.78rem;
+  user-select: none;
+}
+
+.artifact-code-header > button {
+  margin-left: auto;
+}
+
+.artifact-code-block > pre {
+  padding: 0.75rem;
+  border: 0;
+  border-radius: 0;
+  white-space: pre;
+}
+
+.artifact-code-block :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
+  color: #7e22a0;
+}
+
+.artifact-code-block :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: #166534;
+}
+
+.artifact-code-block :is(.hljs-number, .hljs-symbol, .hljs-variable, .hljs-deletion) {
+  color: #9a3412;
+}
+
+.artifact-code-block :is(.hljs-title, .hljs-built_in, .hljs-type, .hljs-attr, .hljs-tag, .hljs-name) {
+  color: #1d4ed8;
+}
+
+.artifact-code-block :is(.hljs-comment, .hljs-quote, .hljs-meta) {
+  color: var(--muted);
+}
+
+.artifact-code-block :is(.hljs-section, .hljs-strong) {
+  font-weight: 650;
+}
+
+.artifact-code-block .hljs-emphasis {
+  font-style: italic;
 }
 
 .code-editor {

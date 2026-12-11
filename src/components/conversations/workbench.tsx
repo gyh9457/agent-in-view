@@ -94,6 +94,7 @@ function ContextIndicator({ usage }: { usage: ContextUsage }) {
 function ConversationChat({ id, snapshot, configurationHint }: { id: string; snapshot: ConversationSnapshot; configurationHint?: string }) {
   const client = useQueryClient();
   const router = useRouter();
+  const composerInput = useRef<HTMLTextAreaElement>(null);
   const catalog = useModelCatalog();
   const switchModel = useMutation({
     mutationFn: (modelId: string) => api<Conversation>("/api/conversations/" + id, "PATCH", { modelId }),
@@ -120,6 +121,12 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const editDraftKey = editing ? editMessageDraftKey(id, editing.id) : undefined;
   const { attachments: editAttachments } = useAttachmentDraft(editDraftKey);
   const { readyAttachments: readyEditAttachments, canSubmit: canSubmitEdit } = attachmentSubmission(editing?.text ?? "", editAttachments);
+
+  function composerAtEnd() {
+    const input = composerInput.current;
+    input?.setSelectionRange(input.value.length, input.value.length);
+    return input;
+  }
 
   useEffect(() => {
     if (editDraftKey) return () => {
@@ -380,7 +387,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer draftKey={conversationDraftKey(id)} busy={busy} blocked={modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
+      <Composer inputRef={composerInput} draftKey={conversationDraftKey(id)} busy={busy} blocked={modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
         modelPicker={{
           models: catalog.data?.models ?? [], modelId, model, unavailable: modelUnavailable, onChange: switchModel.mutate,
           disabled: busy || Boolean(snapshot.activeRun) || switchModel.isPending,
@@ -391,7 +398,10 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     </div>
     </main></Panel>
     {artifactOpen && !compact && <Separator className="panel-separator" aria-label="调整产物面板宽度" />}
-    {artifactOpen && !compact && <Panel id="artifact" minSize="18rem" defaultSize="38%"><ArtifactPanel conversationId={id} artifacts={snapshot.artifacts} approvals={snapshot.approvals} preferredArtifactId={preferredArtifactId} /></Panel>}
-    {compact && <ArtifactDrawer open={artifactOpen} conversationId={id} artifacts={snapshot.artifacts} approvals={snapshot.approvals} preferredArtifactId={preferredArtifactId} />}
+    {artifactOpen && !compact && <Panel id="artifact" minSize="18rem" defaultSize="38%"><ArtifactPanel conversationId={id}
+      artifacts={snapshot.artifacts} approvals={snapshot.approvals} preferredArtifactId={preferredArtifactId}
+      onQuoted={() => requestAnimationFrame(() => composerAtEnd()?.focus())} /></Panel>}
+    {compact && <ArtifactDrawer open={artifactOpen} conversationId={id} artifacts={snapshot.artifacts}
+      approvals={snapshot.approvals} preferredArtifactId={preferredArtifactId} composerAtEnd={composerAtEnd} />}
   </Group>;
 }

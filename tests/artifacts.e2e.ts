@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import type { ConversationSnapshot } from "@/lib/conversations/contracts";
 
 async function start(page: Page, text: string) {
@@ -12,6 +13,136 @@ async function start(page: Page, text: string) {
 async function snapshot(page: Page, id: string): Promise<ConversationSnapshot> {
   return (await page.request.get("/api/conversations/" + id)).json();
 }
+
+test("copies and downloads the displayed Markdown version and downloads edited code", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await start(page, "create artifacts");
+  const panel = page.getByRole("complementary", { name: "产物面板" });
+  const title = panel.getByRole("textbox", { name: "产物标题" });
+  const content = panel.getByRole("textbox", { name: "产物内容" });
+  async function expectDownload(filename: string, text: string) {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      panel.getByRole("button", { name: "下载产物" }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe(filename);
+    expect(await readFile(await download.path(), "utf8")).toBe(text);
+  }
+
+  await page.getByRole("button", { name: "计划 · v1", exact: true }).click();
+  await title.fill("计划 v2");
+  await content.fill("# 新版本");
+  await panel.getByRole("button", { name: "保存新版本" }).click();
+  await expect(panel.getByRole("combobox", { name: "版本", exact: true })).toHaveText(/v2/);
+  await title.fill("草稿/计划.MD");
+  await content.fill("# 未保存的计划");
+  await panel.getByRole("button", { name: "复制产物" }).click();
+  await expect(panel.getByRole("button", { name: "复制产物" })).toHaveText("已复制");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("# 未保存的计划");
+  await expectDownload("草稿 计划.MD", "# 未保存的计划");
+
+  await panel.getByRole("combobox", { name: "版本", exact: true }).click();
+  await page.getByRole("option", { name: "v1", exact: true }).click();
+  await expectDownload("计划.md", "# 原始计划");
+
+  await page.getByRole("button", { name: "示例代码 · v1", exact: true }).click();
+  await title.fill("Answer");
+  await content.fill("const answer = 43;");
+  await expectDownload("Answer.js", "const answer = 43;");
+});
+
+test("highlights and copies code artifacts and Markdown snippets", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await start(page, "create artifacts");
+  const preview = page.getByLabel("产物预览");
+  const snippetCopy = preview.getByRole("button", { name: "复制代码" });
+
+  await page.getByRole("button", { name: "示例代码 · v1", exact: true }).click();
+  await expect(preview.locator('code[data-language="javascript"] .hljs-keyword')).toHaveText("const");
+  await snippetCopy.click();
+  await expect(snippetCopy).toHaveText("已复制");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("const answer = 42;");
+
+  await page.getByRole("button", { name: "计划 · v1", exact: true }).click();
+  await page.getByRole("textbox", { name: "产物内容" }).fill("# 计划\n\n" +
+    "Inline `code`\n\n```python\nprint('example')\n```");
+  await expect(preview.locator('code[data-language="python"] .hljs-built_in')).toHaveText("print");
+  await expect(preview.locator("p > code")).toHaveText("code");
+  await snippetCopy.click();
+  await expect(snippetCopy).toHaveText("已复制");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("print('example')");
+});
+
+async function selectText(locator: Locator) {
+  await locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+}
+
+test("quotes only preview selections and appends draft and historical Markdown to the focused composer", async ({ page }) => {
+  await start(page, "create artifacts");
+  await page.getByRole("button", { name: "计划 · v1", exact: true }).click();
+  const panel = page.getByRole("complementary", { name: "产物面板" });
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  const title = panel.getByRole("textbox", { name: "产物标题" });
+  const content = panel.getByRole("textbox", { name: "产物内容" });
+  const version = panel.getByRole("combobox", { name: "版本", exact: true });
+  const diff = panel.getByRole("button", { name: "行级对比" });
+  const action = panel.getByRole("button", { name: "引用到对话" });
+  const preview = panel.getByLabel("产物预览");
+
+  await content.fill("# 已保存的第二版");
+  await panel.getByRole("button", { name: "保存新版本" }).click();
+  await expect(version).toHaveText(/v2/);
+  await composer.fill("已有问题");
+  await title.fill("新计划");
+  await content.fill("# 需要确认的细节");
+  await content.press("ControlOrMeta+a");
+  await expect(action).toHaveCount(0);
+
+  await selectText(preview.getByRole("heading", { name: "需要确认的细节" }));
+  await action.click();
+  const existingQuote = "已有问题\n\n引用产物「新计划」(v2 草稿)：\n> 需要确认的细节\n";
+  await expect(composer).toHaveValue(existingQuote);
+  await expect(composer).toBeFocused();
+  expect(await composer.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]))
+    .toEqual([existingQuote.length, existingQuote.length]);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+  await expect(panel).toBeVisible();
+
+  await diff.click();
+  await selectText(panel.getByLabel("行级差异").locator("pre"));
+  await expect(action).toHaveCount(0);
+  await diff.click();
+  await version.click();
+  await page.getByRole("option", { name: "v1", exact: true }).click();
+  await selectText(preview.getByRole("heading", { name: "原始计划" }));
+  await action.click();
+  await expect(composer).toHaveValue(existingQuote + "\n\n引用产物「计划」(v1)：\n> 原始计划\n");
+});
+
+test.describe("touch viewport", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("quotes code from the artifact drawer and returns focus to the composer", async ({ page }) => {
+    await start(page, "create artifacts");
+    const drawer = page.getByRole("dialog", { name: "产物面板" });
+    await drawer.getByRole("combobox", { name: "选择产物" }).tap();
+    await page.getByRole("option", { name: "示例代码" }).tap();
+    await selectText(drawer.getByLabel("产物预览").locator("pre > code"));
+    await drawer.getByRole("button", { name: "引用到对话" }).tap();
+    await expect(drawer).toHaveCount(0);
+    const composer = page.getByRole("textbox", { name: "输入消息" });
+    const quote = "引用产物「示例代码」(v1)：\n```javascript\nconst answer = 42;\n```\n";
+    await expect(composer).toHaveValue(quote);
+    await expect(composer).toBeFocused();
+    expect(await composer.evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(quote.length);
+  });
+});
 
 test("opens multiple artifacts, preserves unsaved edits, and compares versions", async ({ page }) => {
   await start(page, "create artifacts");
