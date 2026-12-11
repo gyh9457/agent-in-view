@@ -203,7 +203,7 @@ test("lists direct branches and preserves nested descendants after deleting a pa
   expect(restored.conversation.parentConversationId).toBeNull();
   expect(restored.messages).toEqual(child.messages);
   expect(restored.branches).toEqual([summary(grandchild)]);
-  expect(await (await collection.GET()).json()).toEqual(expect.arrayContaining([
+  expect(await (await collection.GET(new Request("http://local"))).json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: child.conversation.id, parentConversationId: null }),
     expect.objectContaining({ id: sibling.conversation.id, parentConversationId: null }),
     expect.objectContaining({ id: grandchild.conversation.id, parentConversationId: child.conversation.id }),

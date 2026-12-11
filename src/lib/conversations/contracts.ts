@@ -90,6 +90,7 @@ export type ArtifactDetail = {
 export const deleteLibraryItemInput = z.strictObject({ libraryItemId: z.uuid() });
 export const publishArtifactInput = z.strictObject({ artifactId: z.uuid() });
 export const libraryQuery = z.strictObject({ query: z.string().trim().max(200).optional() });
+export const conversationQuery = z.strictObject({ query: z.string().trim().max(200).optional() });
 export const searchLibraryInput = z.strictObject({ query: z.string().trim().min(1).max(200) });
 const approvalChoice = {
   decision: z.enum(["approve", "reject"]),
@@ -136,6 +137,11 @@ export type Conversation = {
   branchKind: BranchKind | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type ConversationListItem = Conversation & {
+  matchSource?: "title" | "message";
+  matchSnippet?: string | null;
 };
 
 export type RunStatus = "running" | "awaiting_approval" | "completed" | "stopped" | "failed";

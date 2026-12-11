@@ -59,6 +59,10 @@ export function createArtifactStore(db: BetterSQLite3Database) {
 
   return {
     getArtifact,
+    getArtifactVersionContent(artifactId: string, version: number) {
+      return db.select({ content: artifactVersions.content }).from(artifactVersions)
+        .where(and(eq(artifactVersions.artifactId, artifactId), eq(artifactVersions.version, version))).get()?.content;
+    },
     listArtifacts(conversationId: string) {
       return db.select({
         id: artifacts.id, conversationId: artifacts.conversationId, kind: artifacts.kind, language: artifacts.language,

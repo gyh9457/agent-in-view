@@ -2,19 +2,19 @@
 
 import { Dialog } from "@base-ui/react/dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Trash2 } from "lucide-react";
+import { BookOpen, GitBranch, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useDeferredValue, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useCompactLayout } from "./media";
-import type { Conversation, ConversationSnapshot } from "@/lib/conversations/contracts";
-import { api, conversationArtifactsKey, conversationKey, conversationListKey, conversationSnapshotsKey } from "./api";
+import type { Conversation, ConversationListItem, ConversationSnapshot } from "@/lib/conversations/contracts";
+import { api, conversationArtifactsKey, conversationKey, conversationListKey, conversationSearchKey, conversationSnapshotsKey } from "./api";
 import { useWorkbench } from "./ui-state";
 
-function conversationRows(conversations: Conversation[]) {
+function conversationRows(conversations: ConversationListItem[]) {
   const ids = new Set(conversations.map(({ id }) => id));
-  const children = new Map<string | null, Conversation[]>();
+  const children = new Map<string | null, ConversationListItem[]>();
   for (const conversation of conversations) {
     const parent = conversation.parentConversationId;
     const key = parent && ids.has(parent) ? parent : null;
@@ -23,7 +23,7 @@ function conversationRows(conversations: Conversation[]) {
     children.set(key, siblings);
   }
 
-  const rows: { item: Conversation; depth: number }[] = [];
+  const rows: { item: ConversationListItem; depth: number }[] = [];
   function visit(parent: string | null, depth: number) {
     for (const item of children.get(parent) ?? []) {
       rows.push({ item, depth });
@@ -38,6 +38,11 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
   const router = useRouter();
   const client = useQueryClient();
   const [action, setAction] = useState<{ kind: "rename" | "delete"; conversation: Conversation } | null>(null);
+  const [query, setQuery] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const trimmedQuery = query.trim();
+  const searching = Boolean(trimmedQuery);
+  const deferredQuery = useDeferredValue(trimmedQuery);
   const compact = useCompactLayout();
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen) ?? !compact;
   const setSidebar = useWorkbench((state) => state.setSidebar);
@@ -45,9 +50,19 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
   function closeCompactSidebar() { if (compact) setSidebar(false); }
   const list = useQuery({
     queryKey: conversationListKey,
-    queryFn: () => api<Conversation[]>("/api/conversations"),
+    queryFn: ({ signal }) => api<ConversationListItem[]>("/api/conversations", "GET", undefined, signal),
+    enabled: !searching,
     refetchInterval: 1500,
   });
+  const search = useQuery({
+    queryKey: conversationSearchKey(deferredQuery),
+    queryFn: ({ signal }) => api<ConversationListItem[]>(
+      "/api/conversations?query=" + encodeURIComponent(deferredQuery), "GET", undefined, signal),
+    enabled: searching && Boolean(deferredQuery),
+    refetchInterval: 1500,
+  });
+  const rows = searching ? (search.data ?? []).map((item) => ({ item, depth: 0 })) : conversationRows(list.data ?? []);
+  const error = searching ? search.error : list.error;
   const mutate = useMutation({
     mutationFn: ({ id, title }: { id: string; title?: string }) =>
       api("/api/conversations/" + id, title ? "PATCH" : "DELETE", title ? { title } : undefined),
@@ -80,18 +95,43 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
       </div>
       <Link className="button" href="/" onClick={closeCompactSidebar}><Plus size={16} />新会话</Link>
       <Link className="button button-ghost" href="/library" onClick={closeCompactSidebar}><BookOpen size={16} />资料库</Link>
+      <div className="conversation-search">
+        <Search size={15} aria-hidden="true" />
+        <input ref={searchInput} type="search" aria-label="搜索会话" placeholder="搜索会话" maxLength={200}
+          value={query} onChange={(event) => setQuery(event.target.value)} />
+        {query && <Button variant="ghost" aria-label="清除会话搜索" onClick={() => {
+          setQuery("");
+          searchInput.current?.focus();
+        }}><X size={15} /></Button>}
+      </div>
       <div className="conversation-list">
         <h2>会话</h2>
-        {list.isError && <p role="alert">{list.error.message}</p>}
-        {conversationRows(list.data ?? []).map(({ item, depth }) => <div className="conversation-row" key={item.id}
-          style={{ marginInlineStart: Math.min(depth, 3) * 12 }} data-current={conversationId === item.id}>
-          <Link href={"/c/" + item.id} onClick={closeCompactSidebar} aria-current={conversationId === item.id ? "page" : undefined}>
-            {item.activeRunId && <span className="run-dot" role="img" aria-label="执行中" />}
-            <span>{item.title}</span>
-          </Link>
-          <Button variant="ghost" aria-label={"重命名 " + item.title} onClick={() => { mutate.reset(); setAction({ kind: "rename", conversation: item }); }}><Pencil size={14} /></Button>
-          <Button variant="ghost" aria-label={"删除 " + item.title} onClick={() => { mutate.reset(); setAction({ kind: "delete", conversation: item }); }}><Trash2 size={14} /></Button>
-        </div>)}
+        {error && <p role="alert">{error.message}</p>}
+        {searching && (search.isPending || trimmedQuery !== deferredQuery) && <p role="status">正在检索…</p>}
+        {searching && trimmedQuery === deferredQuery && search.isSuccess && rows.length === 0 &&
+          <p role="status">没有匹配的会话</p>}
+        {rows.map(({ item, depth }) => {
+          const showBranch = searching && item.parentConversationId;
+          const description = [
+            item.activeRunId && "running-" + item.id,
+            showBranch && "branch-" + item.id,
+            item.matchSnippet && "match-" + item.id,
+          ].filter(Boolean).join(" ");
+          return <div className="conversation-row" key={item.id}
+            style={{ marginInlineStart: Math.min(depth, 3) * 12 }} data-current={conversationId === item.id}>
+            <Link href={"/c/" + item.id} onClick={closeCompactSidebar} aria-current={conversationId === item.id ? "page" : undefined}
+              aria-labelledby={"title-" + item.id} aria-describedby={description || undefined}>
+              {item.activeRunId && <span id={"running-" + item.id} className="run-dot" role="img" aria-label="执行中" />}
+              {showBranch && <GitBranch id={"branch-" + item.id} className="search-branch-icon" size={14} role="img" aria-label="分支会话" />}
+              <span className="conversation-row-text">
+                <span id={"title-" + item.id}>{item.title}</span>
+                {item.matchSnippet && <span id={"match-" + item.id} className="conversation-match-snippet">{item.matchSnippet}</span>}
+              </span>
+            </Link>
+            <Button variant="ghost" aria-label={"重命名 " + item.title} onClick={() => { mutate.reset(); setAction({ kind: "rename", conversation: item }); }}><Pencil size={14} /></Button>
+            <Button variant="ghost" aria-label={"删除 " + item.title} onClick={() => { mutate.reset(); setAction({ kind: "delete", conversation: item }); }}><Trash2 size={14} /></Button>
+          </div>;
+        })}
       </div>
     </aside>
     <div className="workspace-main">

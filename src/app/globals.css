@@ -255,6 +255,53 @@ input:focus {
   padding-inline: 0.7rem;
 }
 
+.conversation-search {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.45rem;
+  margin-top: 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--muted);
+}
+
+.conversation-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.conversation-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.45rem 0;
+  font-size: 0.85rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+.conversation-search input:focus {
+  box-shadow: none;
+}
+
+.conversation-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.conversation-search .button {
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0.15rem;
+}
+
+.conversation-list > p {
+  padding: 0.35rem 0.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
 .conversation-list {
   overflow-y: auto;
   margin-top: 0.65rem;
@@ -310,10 +357,26 @@ input:focus {
   font-weight: 550;
 }
 
-.conversation-row a span:last-child {
+.conversation-row-text {
+  display: grid;
+  min-width: 0;
+}
+
+.conversation-row-text > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.conversation-match-snippet {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 400;
+}
+
+.search-branch-icon {
+  flex-shrink: 0;
+  color: var(--muted);
 }
 
 .conversation-row .button {
@@ -1463,6 +1526,23 @@ input:focus {
 
 .chat-heading-title {
   min-width: 0;
+}
+
+.chat-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .chat-heading-actions .button {
+    padding-inline: 0.45rem;
+  }
+
+  .conversation-export-button span {
+    display: none;
+  }
 }
 
 .branch-source {

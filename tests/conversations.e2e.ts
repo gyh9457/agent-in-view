@@ -8,6 +8,7 @@ test("creates, renames and switches across conversations while a run continues",
   await expect(page).toHaveURL(/\/c\//);
   const first = page.url();
   await expect(page.getByRole("img", { name: "执行中" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "slow first answer" })).toHaveAccessibleDescription("执行中");
   await page.getByRole("link", { name: "新会话" }).click();
   await expect(page).toHaveURL(/\/$/);
   await composer.fill("slow second answer");
