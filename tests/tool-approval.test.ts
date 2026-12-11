@@ -40,7 +40,13 @@ test("pauses a deletion with its target, resumes the same run, and retains the d
     kind: "tool_action", status: "pending", libraryItemId, libraryItemTitle: "计划",
   });
   expect(await (await library.GET(new Request("http://local"))).json()).toHaveLength(1);
-  expect((await decide(deletion.id, pending.approvals[0].id, { decision: "approve", idempotencyKey: "delete" })).status).toBe(200);
+  const deletionId = pending.approvals[0].id;
+  const decision = { decision: "approve", idempotencyKey: "delete" };
+  expect((await decide(deletion.id, deletionId, { ...decision, version, contentHash })).status).toBe(400);
+  expect((await decide(deletion.id, deletionId, decision)).status).toBe(200);
+  expect((await decide(deletion.id, deletionId, {
+    ...decision, idempotencyKey: "delete-with-version", version, contentHash,
+  })).status).toBe(400);
   const wire = await (await deletion.resume()).text();
   expect(wire).toContain("删除决断：approved");
   const finished = await deletion.recover();

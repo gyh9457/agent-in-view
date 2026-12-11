@@ -100,7 +100,7 @@ export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent:
           return prior.result;
         }
         const hasVersionBinding = version !== undefined || contentHash !== undefined;
-        if (approval.kind === "tool_action" && approval.toolServerId && hasVersionBinding) {
+        if (approval.kind === "tool_action" && hasVersionBinding) {
           throw new RequestError(400, "工具审批参数无效。");
         }
         const record = (result: ApprovalResult) => {
@@ -114,9 +114,6 @@ export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent:
         }
         if (approval.kind === "tool_action") {
           const { libraryItemId, toolCallId, toolName, toolServerId } = approval;
-          if (hasVersionBinding) {
-            throw new RequestError(400, "工具审批参数无效。");
-          }
           const tool = toolCallId && toolName && toolServerId ? { toolCallId, toolName, toolServerId } : null;
           if (!libraryItemId && !tool) throw new RequestError(400, "工具审批参数无效。");
           const run = tx.select().from(runs).where(eq(runs.id, approval.runId)).get();

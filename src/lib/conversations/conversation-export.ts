@@ -1,6 +1,7 @@
 import { getToolName, isToolUIPart, type ToolUIPart, type DynamicToolUIPart } from "ai";
 import { downloadFilename } from "@/lib/download-filename";
-import { isAttachmentPart, type ApprovalStatus, type ArtifactKind } from "./contracts";
+import { parseMcpToolName } from "@/lib/mcp/presentation";
+import { isAttachmentPart, type Approval, type ApprovalStatus, type ArtifactKind } from "./contracts";
 import { readableModelProfile } from "./model-profiles";
 import { getService } from "./runtime";
 
@@ -40,6 +41,7 @@ function toolStatus(part: ToolUIPart | DynamicToolUIPart, decision?: ApprovalSta
     case "output-available": {
       const output = part.output;
       if (output && typeof output === "object" && "status" in output) {
+        if (output.status === "error") return "失败";
         if (output.status === "version_conflict") return "版本冲突";
         if (output.status === "rejected" || output.status === "cancelled") return approvalLabels[output.status];
       }
@@ -116,6 +118,10 @@ export async function exportConversation(id: string) {
   };
 }
 
-function approvalLine({ libraryItemTitle, status }: { libraryItemTitle: string | null; status: ApprovalStatus }) {
-  return `- 审批：${escapeInline(libraryItemTitle ?? "资料库条目")}（${approvalLabels[status]}）`;
+function approvalLine({ libraryItemTitle, status, toolName, toolServerId, toolServerName, toolDisplayName }: Approval) {
+  const mcp = toolName ? parseMcpToolName(toolName, toolServerId ? [toolServerId] : []) : null;
+  const serverLabel = toolServerName || toolServerId || mcp?.serverId;
+  const toolLabel = toolDisplayName || mcp?.toolName || toolName;
+  const target = serverLabel && toolLabel ? `MCP 工具 ${serverLabel} / ${toolLabel}` : libraryItemTitle ?? "资料库条目";
+  return `- 审批：${escapeInline(target)}（${approvalLabels[status]}）`;
 }
