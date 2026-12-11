@@ -8,8 +8,24 @@ import { approvals, approvalReceipts, artifacts, artifactVersions, libraryItems,
 import { settleApprovalSpan, updateTraceSpan } from "./trace-store";
 
 type Transaction = Parameters<Parameters<BetterSQLite3Database["transaction"]>[0]>[0];
+type ToolApprovalRequest = {
+  toolCallId: string; toolName: string; serverId: string; serverName: string; displayName: string; input: unknown;
+};
+const toolInputLimitBytes = 16_000;
 
 export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent: (tx: Transaction, runId: string) => void) {
+  function insertToolApproval(tx: Transaction, run: Run, spanId: number, fields: Pick<typeof approvals.$inferInsert,
+    "toolCallId" | "toolName" | "toolServerId" | "toolServerName" | "toolDisplayName" | "toolInput" | "libraryItemId" | "libraryItemTitle"
+  >) {
+    const requested = tx.insert(approvals).values({
+      id: randomUUID(), conversationId: run.conversationId, runId: run.id,
+      kind: "tool_action", status: "pending", createdAt: new Date().toISOString(), ...fields,
+    }).returning().get();
+    tx.update(runs).set({ status: "awaiting_approval" }).where(eq(runs.id, run.id)).run();
+    if (updateTraceSpan(tx, run.id, spanId, { status: "awaiting_approval" })) appendTraceEvent(tx, run.id);
+    return requested;
+  }
+
   function listLibrary(query: string, limit?: number) {
     const keyword = query.toLowerCase();
     const byKeyword = db.select().from(libraryItems).where(or(
@@ -29,18 +45,27 @@ export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent:
       return db.transaction((tx) => {
         const item = tx.select().from(libraryItems).where(eq(libraryItems.id, libraryItemId)).get();
         if (!item) throw new RequestError(404, "找不到要删除的资料库条目。");
-        const requested = tx.insert(approvals).values({
-          id: randomUUID(), conversationId: run.conversationId, runId: run.id,
-          kind: "tool_action", status: "pending", toolCallId, libraryItemId,
-          libraryItemTitle: item.title, createdAt: new Date().toISOString(),
-        }).returning().get();
-        tx.update(runs).set({ status: "awaiting_approval" }).where(eq(runs.id, run.id)).run();
-        if (updateTraceSpan(tx, run.id, spanId, { status: "awaiting_approval" })) appendTraceEvent(tx, run.id);
-        return requested;
+        return insertToolApproval(tx, run, spanId, {
+          toolCallId, toolName: "deleteLibraryItem", libraryItemId, libraryItemTitle: item.title,
+        });
       }, { behavior: "immediate" });
     },
+    requestToolApproval(run: Run, request: ToolApprovalRequest, spanId: number) {
+      if (typeof request.input !== "object" || request.input === null || Array.isArray(request.input)) {
+        throw new RequestError(400, "工具审批参数必须是 JSON 对象。");
+      }
+      const toolInput = JSON.stringify(request.input);
+      if (Buffer.byteLength(toolInput) > toolInputLimitBytes) {
+        throw new RequestError(400, "工具审批参数过长。");
+      }
+      return db.transaction((tx) => insertToolApproval(tx, run, spanId, {
+        toolCallId: request.toolCallId, toolName: request.toolName, toolInput,
+        toolServerId: request.serverId, toolServerName: request.serverName, toolDisplayName: request.displayName,
+      }), { behavior: "immediate" });
+    },
     getToolApprovals(runId: string) {
-      return db.select().from(approvals).where(and(eq(approvals.runId, runId), eq(approvals.kind, "tool_action"))).all();
+      return db.select().from(approvals).where(and(eq(approvals.runId, runId), eq(approvals.kind, "tool_action")))
+        .orderBy(sql`rowid`).all();
     },
     requestPublish(run: Run, artifactId: string) {
       return db.transaction((tx) => {
@@ -74,6 +99,10 @@ export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent:
           if (prior.fingerprint !== fingerprint) throw new RequestError(409, "此幂等键已用于其他参数。");
           return prior.result;
         }
+        const hasVersionBinding = version !== undefined || contentHash !== undefined;
+        if (approval.kind === "tool_action" && approval.toolServerId && hasVersionBinding) {
+          throw new RequestError(400, "工具审批参数无效。");
+        }
         const record = (result: ApprovalResult) => {
           tx.insert(approvalReceipts).values({ approvalId, key: idempotencyKey, fingerprint, result }).run();
           return result;
@@ -84,13 +113,16 @@ export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent:
           return record(existing.result);
         }
         if (approval.kind === "tool_action") {
-          if (version !== undefined || contentHash !== undefined || !approval.libraryItemId) {
+          const { libraryItemId, toolCallId, toolName, toolServerId } = approval;
+          if (hasVersionBinding) {
             throw new RequestError(400, "工具审批参数无效。");
           }
+          const tool = toolCallId && toolName && toolServerId ? { toolCallId, toolName, toolServerId } : null;
+          if (!libraryItemId && !tool) throw new RequestError(400, "工具审批参数无效。");
           const run = tx.select().from(runs).where(eq(runs.id, approval.runId)).get();
           if (run?.status !== "awaiting_approval") throw new RequestError(409, "此轮次已不再等待审批。");
           const status = decision === "approve" ? "approved" : "rejected";
-          if (status === "approved") tx.delete(libraryItems).where(eq(libraryItems.id, approval.libraryItemId)).run();
+          if (status === "approved" && libraryItemId) tx.delete(libraryItems).where(eq(libraryItems.id, libraryItemId)).run();
           const decidedAt = new Date().toISOString();
           tx.update(approvals).set({ status, decidedAt }).where(eq(approvals.id, approvalId)).run();
           const pending = tx.select({ id: approvals.id }).from(approvals).where(and(
@@ -100,7 +132,7 @@ export function createApprovalStore(db: BetterSQLite3Database, appendTraceEvent:
           if (settleApprovalSpan(tx, run.id, approval.toolCallId, status, approval.createdAt, decidedAt)) {
             appendTraceEvent(tx, run.id);
           }
-          return record({ status, libraryItemId: approval.libraryItemId });
+          return record(!libraryItemId && tool ? { status, ...tool } : { status, libraryItemId });
         }
         if (!approval.artifactId || version === undefined || contentHash === undefined) {
           throw new RequestError(400, "发布审批需要指定版本和内容哈希。");

@@ -111,8 +111,13 @@ export type Approval = {
   id: string; conversationId: string; runId: string; kind: ApprovalKind; status: ApprovalStatus;
   artifactId: string | null; targetVersion: number | null; libraryItemId: string | null;
   libraryItemTitle: string | null; toolCallId: string | null; createdAt: string; decidedAt: string | null;
+  toolName: string | null; toolServerId: string | null; toolServerName: string | null;
+  toolDisplayName: string | null; toolInput: string | null;
 };
-export type ApprovalResult = { status: "approved" | "rejected"; libraryItemId: string | null };
+export type ApprovalResult = { status: "approved" | "rejected" } & (
+  | { libraryItemId: string | null }
+  | { libraryItemId?: never; toolCallId: string; toolName: string; toolServerId: string }
+);
 export type LibraryItem = {
   id: string; approvalId: string; sourceConversationId: string | null; kind: ArtifactKind;
   language: string | null; version: number; contentHash: string; title: string; content: string; createdAt: string;

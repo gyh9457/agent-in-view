@@ -57,11 +57,24 @@ test("migrates existing conversations and keeps their branches after parent dele
         id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         status TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, error TEXT, retry INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
       );
+      CREATE TABLE approvals (
+        id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, kind TEXT NOT NULL, status TEXT NOT NULL,
+        artifact_id TEXT, target_version INTEGER, library_item_id TEXT, library_item_title TEXT,
+        tool_call_id TEXT, created_at TEXT NOT NULL, decided_at TEXT
+      );
+      CREATE TABLE approval_receipts (
+        approval_id TEXT NOT NULL REFERENCES approvals(id) ON DELETE CASCADE,
+        key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (approval_id, key)
+      );
       INSERT INTO conversations VALUES ('parent', 'Old conversation', NULL, '2026-01-01', '2026-01-01');
       INSERT INTO runs (id, conversation_id, status, created_at) VALUES ('old-run', 'parent', 'completed', '2026-01-01');
       INSERT INTO messages (id, conversation_id, message) VALUES (
         'question', 'parent', '{"id":"question","role":"user","parts":[{"type":"text","text":"Old question"}]}'
       );
+      INSERT INTO approvals (id, conversation_id, run_id, kind, status, library_item_id, library_item_title, tool_call_id, created_at, decided_at)
+        VALUES ('old-approval', 'parent', 'old-run', 'tool_action', 'approved', 'old-item', 'Old item', 'old-call', '2026-01-01', '2026-01-02');
+      INSERT INTO approval_receipts VALUES ('old-approval', 'old-key', '["approve",null,null]', '{"status":"approved","libraryItemId":"old-item"}');
     `);
     legacy.close();
     const migrated = openConversationDatabase(filename);
@@ -80,11 +93,17 @@ test("migrates existing conversations and keeps their branches after parent dele
       expect(store.recover("parent")).toMatchObject({
         compactionCheckpoints: [],
         conversation: { modelId: null },
+        approvals: [{
+          id: "old-approval", status: "approved", libraryItemId: "old-item", libraryItemTitle: "Old item",
+          toolCallId: "old-call", toolName: null, toolServerId: null, toolServerName: null, toolDisplayName: null, toolInput: null,
+        }],
         lastRun: {
           inputTokens: null, modelId: null, modelLabel: null,
           retryOfRunId: null, completedAt: null, durationMs: null, outputTokens: null,
         },
       });
+      expect(store.decide("parent", "old-approval", { decision: "approve", idempotencyKey: "old-key" }))
+        .toEqual({ status: "approved", libraryItemId: "old-item" });
       expect(migrated.pragma("index_list('conversations')")).toContainEqual(expect.objectContaining({ name: "conversations_parent" }));
       const { conversation } = store.branch("parent", { kind: "edit", sourceMessageId: "question", text: "New question" });
       expect(store.recover(conversation.id).parentConversation).toEqual({ id: "parent", title: "Old conversation" });

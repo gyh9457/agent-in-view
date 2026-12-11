@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import type { ContentBlock } from "@modelcontextprotocol/sdk/types.js";
 import { RequestError } from "@/lib/conversations/http";
-import { McpClientError, mcpClientManager } from "./client-manager";
+import { McpClientError, mcpClientManager, type McpCallOptions } from "./client-manager";
 import { requiresMcpApproval, type McpServerConfig } from "./config";
 
 export type McpToolMetadata = {
@@ -40,10 +40,11 @@ export async function executeMcpTool(
   toolName: string,
   input: Record<string, unknown>,
   signal: AbortSignal,
+  options?: McpCallOptions,
 ) {
   const target = { serverId: server.id, serverName: server.name, toolName };
   try {
-    const result = await mcpClientManager.callTool(server, toolName, input, signal);
+    const result = await mcpClientManager.callTool(server, toolName, input, signal, options);
     signal.throwIfAborted();
     const content = normalizeContent(Array.isArray(result.content) ? result.content : []);
     return result.isError === true
@@ -70,6 +71,9 @@ function namespacedName(serverId: string, toolName: string) {
 export async function discoverMcpRunTools(builtIns: ToolSet, signal: AbortSignal) {
   const definitions: ToolSet = {};
   const metadata = new Map<string, McpToolMetadata>();
+  const approvalExecutors = new Map<string, (
+    input: Record<string, unknown>, signal: AbortSignal,
+  ) => ReturnType<typeof executeMcpTool>>();
   const reserved = new Set(Object.keys(builtIns));
   const catalog = await mcpClientManager.discoverForRun(signal).catch((error: unknown) => {
     if (!(error instanceof RequestError) || signal.aborted) throw error;
@@ -83,6 +87,7 @@ export async function discoverMcpRunTools(builtIns: ToolSet, signal: AbortSignal
         // Ambiguous names must never route to either server or tool.
         delete definitions[name];
         metadata.delete(name);
+        approvalExecutors.delete(name);
         continue;
       }
       reserved.add(name);
@@ -95,11 +100,17 @@ export async function discoverMcpRunTools(builtIns: ToolSet, signal: AbortSignal
         description: discovered.description,
         inputSchema: jsonSchema<Record<string, unknown>>(discovered.inputSchema as JSONSchema7),
       };
+      const execute = (input: Record<string, unknown>, signal: AbortSignal) => executeMcpTool(
+        server, discovered.name, input, signal, { retryAfterCrash: !target.requiresApproval },
+      );
+      if (target.requiresApproval) {
+        approvalExecutors.set(name, execute);
+      }
       definitions[name] = target.requiresApproval ? tool(schema) : tool({
         ...schema,
-        execute: (input, options) => executeMcpTool(server, discovered.name, input, options.abortSignal ?? signal),
+        execute: (input, options) => execute(input, options.abortSignal ?? signal),
       });
     }
   }
-  return { definitions, metadata };
+  return { definitions, metadata, approvalExecutors };
 }

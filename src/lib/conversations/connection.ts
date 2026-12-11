@@ -78,7 +78,8 @@ export function openConversationDatabase(filename: string) {
       id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
       run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, kind TEXT NOT NULL, status TEXT NOT NULL,
       artifact_id TEXT REFERENCES artifacts(id) ON DELETE CASCADE, target_version INTEGER,
-      library_item_id TEXT, library_item_title TEXT, tool_call_id TEXT, created_at TEXT NOT NULL, decided_at TEXT
+      library_item_id TEXT, library_item_title TEXT, tool_call_id TEXT, created_at TEXT NOT NULL, decided_at TEXT,
+      tool_name TEXT, tool_server_id TEXT, tool_server_name TEXT, tool_display_name TEXT, tool_input TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_conversation ON approvals(conversation_id);
     CREATE TABLE IF NOT EXISTS library_items (
@@ -123,6 +124,12 @@ export function openConversationDatabase(filename: string) {
     for (const [name, definition] of Object.entries(runDefinitions)) {
       if (!runColumns.some((column) => column.name === name)) {
         sqlite.exec(`ALTER TABLE runs ADD COLUMN ${name} ${definition}`);
+      }
+    }
+    const approvalColumns = sqlite.pragma("table_info('approvals')") as { name: string }[];
+    for (const name of ["tool_name", "tool_server_id", "tool_server_name", "tool_display_name", "tool_input"]) {
+      if (!approvalColumns.some((column) => column.name === name)) {
+        sqlite.exec(`ALTER TABLE approvals ADD COLUMN ${name} TEXT`);
       }
     }
     sqlite.exec("CREATE INDEX IF NOT EXISTS conversations_parent ON conversations(parent_conversation_id)");

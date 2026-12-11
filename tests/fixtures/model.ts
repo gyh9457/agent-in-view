@@ -66,8 +66,9 @@ export function createFakeModel(modelId = "test-vision") {
       return { ...finish, content: [{ type: "text", text }], warnings: [] };
     },
     async doStream({ prompt }) {
-      const user = prompt.findLast((message) => message.role === "user");
-      const text = user?.content.map((part) => part.type === "text" && !part.text.startsWith("<attachment ") && !part.text.startsWith("[附件 ") ? part.text : "").join("") ?? "";
+      const userIndex = prompt.findLastIndex((message) => message.role === "user");
+      const user = prompt[userIndex];
+      const text = user?.role === "user" ? user.content.map((part) => part.type === "text" && !part.text.startsWith("<attachment ") && !part.text.startsWith("[附件 ") ? part.text : "").join("") : "";
       if (text.includes("simulate no vision") && prompt.some((message) => message.role === "user" &&
         message.content.some((part) => part.type === "file" && part.mediaType.startsWith("image/")))) {
         throw new APICallError({
@@ -90,12 +91,28 @@ export function createFakeModel(modelId = "test-vision") {
       const mcpLookup = text.startsWith("mcp lookup ");
       const mcpLarge = text === "mcp large";
       const mcpFailure = text.startsWith("mcp fail ");
-      const mcpResult = data as { text?: string; error?: string } | null;
+      const mcpCrash = text === "mcp crash";
+      const mcpWriting = text.startsWith("mcp write ");
+      const mcpResult = data as { status?: string; text?: string; error?: string; message?: string } | null;
       if (!lastTool && mcpLookup) {
         calls.push({ name: "mcp__fixture__lookup_doc", input: { query: text.slice(11) } });
       }
       if (!lastTool && mcpLarge) calls.push({ name: "mcp__fixture__echo_large", input: {} });
       if (!lastTool && mcpFailure) calls.push({ name: "mcp__fixture__fail_tool", input: { mode: text.slice(9) } });
+      if (!lastTool && mcpCrash) calls.push({ name: "mcp__fixture__crash_once", input: {} });
+      if (!lastTool && text === "mcp oversized") {
+        calls.push({ name: "mcp__fixture__write_note", input: { text: "你".repeat(6_000) } });
+      }
+      if (mcpWriting) {
+        const writes = prompt.slice(userIndex + 1).flatMap((message) => message.role === "tool" ? message.content : [])
+          .filter((part) => part.type === "tool-result" && part.toolName === "mcp__fixture__write_note").length;
+        if (writes === 0 || (text === "mcp write twice" && writes === 1)) {
+          calls.push({ name: "mcp__fixture__write_note", input: { text: writes === 0 ? text.slice(10) : "second note" } });
+        }
+        if (writes === 0 && text === "mcp write parallel") {
+          calls.push({ name: "mcp__fixture__write_note", input: { text: "parallel note" } });
+        }
+      }
       const inputTokens = (modelId === "test-alternate" ? 23 : 0) + prompt.reduce((total, message) => total + (
         message.role === "system" ? estimateTokens(message.content) :
           4 + message.content.reduce((sum, part) => {
@@ -187,9 +204,11 @@ export function createFakeModel(modelId = "test-vision") {
               const baseline = system.includes("<conversation_summary>")
                 ? "；模型收到 " + prompt.filter(({ role }) => role !== "system").length + " 条消息和历史摘要" : "";
               const response = deletion && artifact?.status ? "删除决断：" + artifact.status + baseline
-                : mcpLookup && mcpResult?.text ? "MCP result: " + mcpResult.text
+                : mcpResult?.status === "rejected" && mcpResult.message ? "MCP rejected: " + mcpResult.message
+                : (mcpLookup || mcpWriting) && mcpResult?.status === "ok" ? "MCP result: " + mcpResult.text
+                : mcpWriting && mcpResult?.status === "error" ? "MCP error: " + mcpResult.error
                 : mcpLarge && mcpResult?.text ? `MCP result length: ${mcpResult.text.length}`
-                : mcpFailure && mcpResult ? "MCP error: " + (mcpResult.text ?? mcpResult.error)
+                : (mcpFailure || mcpCrash) && mcpResult ? "MCP error: " + (mcpResult.text ?? mcpResult.error)
                 : searching ? entries.map((entry) => "[" + entry.title + "](" + entry.url + ")").join("\n") || "没有相关条目"
                 : retryCase ? "已从已有产物继续"
                 : text.startsWith("update artifact ") && artifact?.version ? "已保存为 v" + artifact.version

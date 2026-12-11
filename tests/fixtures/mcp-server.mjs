@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, InitializeRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -47,6 +48,9 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) =
   if (lookupNames.includes(params.name)) return { content: [text(`Fixture document: ${args.query ?? "default"}`)] };
   switch (params.name) {
     case "write_note":
+      while (process.env.MCP_FIXTURE_NOTE_GATE && !existsSync(process.env.MCP_FIXTURE_NOTE_GATE)) {
+        await delay(10, undefined, { signal });
+      }
       if (MCP_FIXTURE_NOTE_LOG) appendFileSync(MCP_FIXTURE_NOTE_LOG, `${JSON.stringify(args)}\n`);
       return { content: [text(`Fixture note ${++notes} recorded.`)] };
     case "echo_large":

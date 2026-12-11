@@ -66,6 +66,8 @@ type ServerEntry = {
   discovery?: Promise<Tool[]>;
 };
 
+export type McpCallOptions = { retryAfterCrash?: boolean };
+
 function createCatalog(configs: McpServerConfig[]): Map<string, ServerEntry> {
   return new Map(configs.map((config) => [config.id, {
     config, error: null, tools: null, retired: false,
@@ -200,6 +202,7 @@ class McpClientManager {
     operation: "list" | "call",
     execute: (client: Client, options: { signal: AbortSignal; timeout: number }, connection: Connection) => Promise<Result>,
     callerSignal?: AbortSignal,
+    retryAfterCrash = true,
   ): Promise<Result> {
     if (callerSignal?.aborted) throw new McpClientError("cancelled");
     const timeout = boundedTimeout(operation === "list" ? entry.config.listToolsTimeoutMs : entry.config.callToolTimeoutMs);
@@ -208,7 +211,7 @@ class McpClientManager {
     const timer = setTimeout(() => controller.abort(), timeout).unref();
     const cancellation = callerSignal && addAbortListener(callerSignal, () => controller.abort());
     try {
-      let retry = true;
+      let retry = retryAfterCrash;
       for (;;) {
         if (entry.retired) throw new McpClientError("closed");
         const connection = this.connect(entry);
@@ -254,14 +257,17 @@ class McpClientManager {
     }))), signal);
   }
 
-  async callTool(server: string | McpServerConfig, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
+  async callTool(
+    server: string | McpServerConfig, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal,
+    { retryAfterCrash }: McpCallOptions = {},
+  ) {
     if (signal) await waitWithSignal(this.lifecycle, signal).catch(() => { throw new McpClientError("cancelled"); });
     else await this.lifecycle;
     const entry = this.entry(typeof server === "string" ? server : server.id);
     // A discovered tool's approval policy belongs to the catalog that exposed it.
     if (typeof server !== "string" && entry.config !== server) throw new McpClientError("unavailable");
     return this.request(entry, "call", (client, options) =>
-      client.callTool({ name, arguments: args }, undefined, options), signal);
+      client.callTool({ name, arguments: args }, undefined, options), signal, retryAfterCrash);
   }
 
   async status(): Promise<PublicMcpServerStatus[]> {
