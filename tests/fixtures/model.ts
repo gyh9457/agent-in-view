@@ -198,7 +198,7 @@ export function createFakeModel(modelId = "test-vision") {
               const slow = text.startsWith("slow");
               if (slow) {
                 controller.enqueue({ type: "text-delta", id: "reply", delta: "前缀。 " });
-                await new Promise((resolve) => setTimeout(resolve, text === "slow reconnect" ? 2500 : 1800));
+                await new Promise((resolve) => setTimeout(resolve, text === "slow reconnect" || text === "slow assistant branch" ? 2500 : 1800));
               }
               const entries = Array.isArray(data) ? data as { title: string; url: string }[] : [];
               const baseline = system.includes("<conversation_summary>")
