@@ -65,7 +65,7 @@ export function createFakeModel(modelId = "test-vision") {
         input.includes("保留对话目标与约束") ? "已合并前序摘要与新增约束。" : "保留对话目标与约束。";
       return { ...finish, content: [{ type: "text", text }], warnings: [] };
     },
-    async doStream({ prompt }) {
+    async doStream({ prompt, abortSignal }) {
       const userIndex = prompt.findLastIndex((message) => message.role === "user");
       const user = prompt[userIndex];
       const text = user?.role === "user" ? user.content.map((part) => part.type === "text" && !part.text.startsWith("<attachment ") && !part.text.startsWith("[附件 ") ? part.text : "").join("") : "";
@@ -195,6 +195,20 @@ export function createFakeModel(modelId = "test-vision") {
               controller.enqueue({ type: "error", error: new Error("Fixture model request failure") });
             } else {
               controller.enqueue({ type: "text-start", id: "reply" });
+              if (text === "ttft wait" || text === "ttft retry") {
+                controller.enqueue({ type: "text-delta", id: "reply", delta: " " });
+                await delay(1_500, undefined, { signal: abortSignal });
+                if (text === "ttft retry" && !isRetry) {
+                  controller.enqueue({ type: "text-delta", id: "reply", delta: "失败前的回复。" });
+                  controller.enqueue({ type: "text-end", id: "reply" });
+                  await delay(250, undefined, { signal: abortSignal });
+                  controller.enqueue({ type: "error", error: new Error("Fixture retry failure") });
+                  controller.close();
+                  return;
+                }
+                controller.enqueue({ type: "text-delta", id: "reply", delta: "首个可见分片。 " });
+                await delay(800, undefined, { signal: abortSignal });
+              }
               const slow = text.startsWith("slow");
               if (slow) {
                 controller.enqueue({ type: "text-delta", id: "reply", delta: "前缀。 " });
