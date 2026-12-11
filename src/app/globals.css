@@ -1896,3 +1896,57 @@ input:focus {
     grid-row: 2;
   }
 }
+
+/* Error Boundaries & Route Fallbacks */
+.error-boundary-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--red-border);
+  background: var(--red-bg);
+  color: var(--red-ink);
+  font-size: 0.85rem;
+}
+
+.error-boundary-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.error-boundary-message {
+  margin: 0;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.route-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 2rem;
+  gap: 0.75rem;
+  text-align: center;
+}
+
+.route-fallback h1 {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 650;
+}
+
+.route-fallback p {
+  margin: 0;
+  max-width: 32rem;
+  color: var(--ink-secondary);
+}
+
+.route-fallback-actions {
+  display: flex;
+  gap: 0.65rem;
+  margin-top: 0.5rem;
+}

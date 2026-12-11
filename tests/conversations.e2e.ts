@@ -109,3 +109,25 @@ test("leaves an upward-scrolled transcript in place while a reply streams", asyn
   await bottom.click();
   await expect(bottom).toHaveCount(0);
 });
+
+test("renders message code blocks with highlighting, safe external links and 404 fallback", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("请看 [官方文档](https://example.com/docs)\n\n```ts\nconst answer = 42;\n```");
+  await composer.press("Enter");
+  await expect(page).toHaveURL(/\/c\//);
+
+  const transcript = page.getByRole("region", { name: "会话消息" });
+  const link = transcript.getByRole("link", { name: "官方文档" }).first();
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+  const codeBlock = transcript.locator(".chat-message .artifact-code-block").first();
+  await expect(codeBlock).toBeVisible();
+  await expect(codeBlock.getByRole("button", { name: "复制代码" })).toBeVisible();
+  await expect(codeBlock.locator(".hljs-keyword").first()).toHaveText("const");
+
+  await page.goto("/does-not-exist");
+  await expect(page.getByRole("heading", { name: "页面不存在" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "返回首页" })).toBeVisible();
+});

@@ -1,21 +1,21 @@
 "use client";
 
-import { useRef } from "react";
+import { useDeferredValue, useRef } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Select } from "@base-ui/react/select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { diffLines } from "diff";
 import { ChevronDown, Download, FileText, X } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { Approval, ArtifactDetail, ArtifactSummary, ArtifactVersion } from "@/lib/conversations/contracts";
 import { Button } from "@/components/ui/button";
 import { api, ApiError, artifactKey, conversationKey } from "./api";
 import { ApprovalActions, ApprovalStatusLine } from "./approval-actions";
-import { ArtifactCodeBlock, artifactMarkdownComponents } from "./artifact-code-block";
+import { ArtifactCodeBlock } from "./artifact-code-block";
 import { ArtifactCopyButton } from "./artifact-copy-button";
 import { artifactFilename, downloadArtifact } from "./artifact-export";
 import { ArtifactPreview } from "./artifact-preview";
+import { ErrorBoundary } from "./error-boundary";
+import { MarkdownContent } from "./markdown";
 import { useWorkbench } from "./ui-state";
 
 type ArtifactPanelProps = {
@@ -102,18 +102,22 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
       }
     },
   });
-  if (!artifact.data) return <p className="artifact-content" role={artifact.isError ? "alert" : "status"}>{artifact.error?.message ?? "正在加载产物…"}</p>;
-  const { versions, currentVersion, kind, language } = artifact.data;
+  const artifactData = artifact.data;
+  const visible = artifactData
+    ? (artifactData.versions.find((version) => version.version === panel?.version) ?? artifactData.versions[0])
+    : undefined;
+  const editing = Boolean(artifactData && visible && visible.version === artifactData.currentVersion && !panel?.diff);
+  const content = visible ? (editing ? draft?.content ?? visible.content : visible.content) : "";
+  const deferredContent = useDeferredValue(content);
+  if (!artifactData || !visible) return <p className="artifact-content" role={artifact.isError ? "alert" : "status"}>{artifact.error?.message ?? "正在加载产物…"}</p>;
+  const { versions, currentVersion, kind, language } = artifactData;
   const latest = versions[0];
-  const visible = versions.find((version) => version.version === panel?.version) ?? latest;
   const compareCandidates = versions.filter((version) => version.version !== visible.version);
   const defaultBase = compareCandidates.find((version) => version.version < visible.version) ?? compareCandidates[0];
   const diffBase = compareCandidates.find((version) => version.version === panel?.diffBase) ?? defaultBase;
-  const editing = visible.version === currentVersion && !panel?.diff;
   const pending = approvals.find((approval) => approval.status === "pending");
   const stale = draft && draft.baseVersion !== currentVersion;
   const title = editing ? draft?.title ?? visible.title : visible.title;
-  const content = editing ? draft?.content ?? visible.content : visible.content;
   return <>
     <div className="artifact-controls">
       <Picker label="版本" value={String(visible.version)} items={versions.map((version) => ({
@@ -141,9 +145,10 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
             })} />}
           <ArtifactPreview key={visible.version} conversationId={conversationId} onQuoted={onQuoted}
             source={{ kind, language, title, version: visible.version, draft: editing && Boolean(draft) }}>
-            {kind === "markdown" ? <div className="markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}
-              components={artifactMarkdownComponents}>{content}</ReactMarkdown></div>
-              : <ArtifactCodeBlock content={content} language={language} />}
+            <ErrorBoundary fallbackTitle="产物预览渲染异常" resetKey={`${artifactId}:${visible.version}`}>
+              {kind === "markdown" ? <MarkdownContent content={deferredContent} />
+                : <ArtifactCodeBlock content={deferredContent} language={language} />}
+            </ErrorBoundary>
           </ArtifactPreview>
         </>}
       {stale && <div className="artifact-conflict">
