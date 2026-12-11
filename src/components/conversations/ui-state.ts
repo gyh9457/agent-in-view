@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { hasMessageContent, type AttachmentReference } from "@/lib/conversations/contracts";
+import { appendArtifactQuote, type ArtifactQuote } from "./artifact-quote";
 
 export type EditDraft = { title: string; content: string; baseVersion: number };
 export type DraftAttachment = { key: string; filename: string } & (
@@ -32,12 +33,13 @@ type WorkbenchState = {
   setDraft: (artifactId: string, draft?: EditDraft) => void;
   composerText: Record<string, string | undefined>;
   setComposerText: (key: string, text: string) => void;
+  quoteArtifact: (conversationId: string, quote: ArtifactQuote) => boolean;
   attachmentDrafts: Record<string, AttachmentDraft | undefined>;
   updateAttachmentDraft: (key: string, update: (draft: AttachmentDraft) => AttachmentDraft) => void;
   forget: (conversationId: string, artifactIds: string[]) => void;
 };
 
-export const useWorkbench = create<WorkbenchState>((set) => ({
+export const useWorkbench = create<WorkbenchState>((set, get) => ({
   sidebarOpen: null,
   setSidebar: (open) => set({ sidebarOpen: open }),
   panels: {},
@@ -58,6 +60,15 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     else delete composerText[key];
     return { composerText };
   }),
+  quoteArtifact: (conversationId, quote) => {
+    const key = conversationDraftKey(conversationId);
+    const { composerText, setComposerText } = get();
+    const existing = composerText[key] ?? "";
+    const next = appendArtifactQuote(existing, quote);
+    if (next === existing) return false;
+    setComposerText(key, next);
+    return true;
+  },
   attachmentDrafts: {},
   updateAttachmentDraft: (key, update) => set((state) => {
     const previous = state.attachmentDrafts[key] ?? emptyAttachmentDraft;

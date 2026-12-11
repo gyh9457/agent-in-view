@@ -1,16 +1,21 @@
 "use client";
 
+import { useRef } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Select } from "@base-ui/react/select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { diffLines } from "diff";
-import { ChevronDown, FileText, X } from "lucide-react";
+import { ChevronDown, Download, FileText, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Approval, ArtifactDetail, ArtifactSummary, ArtifactVersion } from "@/lib/conversations/contracts";
 import { Button } from "@/components/ui/button";
 import { api, ApiError, artifactKey, conversationKey } from "./api";
 import { ApprovalActions, ApprovalStatusLine } from "./approval-actions";
+import { ArtifactCodeBlock, artifactMarkdownComponents } from "./artifact-code-block";
+import { ArtifactCopyButton } from "./artifact-copy-button";
+import { artifactFilename, downloadArtifact } from "./artifact-export";
+import { ArtifactPreview } from "./artifact-preview";
 import { useWorkbench } from "./ui-state";
 
 type ArtifactPanelProps = {
@@ -20,20 +25,33 @@ type ArtifactPanelProps = {
   preferredArtifactId?: string;
 };
 
-export function ArtifactDrawer({ open, ...props }: ArtifactPanelProps & { open: boolean }) {
+export function ArtifactDrawer({ open, composerAtEnd, ...props }: ArtifactPanelProps & {
+  open: boolean;
+  composerAtEnd: () => HTMLTextAreaElement | null;
+}) {
   const setPanel = useWorkbench((state) => state.setPanel);
+  const quoted = useRef(false);
   return <Dialog.Root open={open} onOpenChange={(next) => setPanel(props.conversationId, { open: next })}>
     <Dialog.Portal>
       <Dialog.Backdrop className="modal-backdrop" />
-      <Dialog.Popup className="artifact-drawer">
+      <Dialog.Popup className="artifact-drawer" finalFocus={() => {
+        if (!quoted.current) return true;
+        quoted.current = false;
+        return composerAtEnd();
+      }}>
         <Dialog.Title className="sr-only">产物面板</Dialog.Title>
-        <ArtifactPanel {...props} />
+        <ArtifactPanel {...props} onQuoted={() => {
+          quoted.current = true;
+          setPanel(props.conversationId, { open: false });
+        }} />
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;
 }
 
-export function ArtifactPanel({ conversationId, artifacts, approvals, preferredArtifactId }: ArtifactPanelProps) {
+export function ArtifactPanel({ conversationId, artifacts, approvals, preferredArtifactId, onQuoted }: ArtifactPanelProps & {
+  onQuoted: () => void;
+}) {
   const panel = useWorkbench((state) => state.panels[conversationId]);
   const setPanel = useWorkbench((state) => state.setPanel);
   const artifactId = panel?.artifactId ?? preferredArtifactId ?? artifacts[0]?.id;
@@ -49,12 +67,17 @@ export function ArtifactPanel({ conversationId, artifacts, approvals, preferredA
       items={artifacts.map(({ id, title }) => ({ value: id, label: title }))}
       onChange={(id) => setPanel(conversationId, { artifactId: id, version: undefined, diff: false, diffBase: undefined })}
     /></div>}
-    {artifactId && <ArtifactEditor key={artifactId} conversationId={conversationId} artifactId={artifactId}
+    {artifactId && <ArtifactEditor key={artifactId} conversationId={conversationId} artifactId={artifactId} onQuoted={onQuoted}
       approvals={approvals.filter((approval) => approval.kind === "publish_artifact" && approval.artifactId === artifactId)} />}
   </aside>;
 }
 
-function ArtifactEditor({ conversationId, artifactId, approvals }: { conversationId: string; artifactId: string; approvals: Approval[] }) {
+function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
+  conversationId: string;
+  artifactId: string;
+  approvals: Approval[];
+  onQuoted: () => void;
+}) {
   const client = useQueryClient();
   const panel = useWorkbench((state) => state.panels[conversationId]);
   const setPanel = useWorkbench((state) => state.setPanel);
@@ -101,6 +124,9 @@ function ArtifactEditor({ conversationId, artifactId, approvals }: { conversatio
       {panel?.diff && diffBase && <Picker label="对比基准版本" value={String(diffBase.version)} items={compareCandidates.map((version) => ({
         value: String(version.version), label: "对比 v" + version.version,
       }))} onChange={(version) => setPanel(conversationId, { diffBase: Number(version) })} />}
+      <ArtifactCopyButton key={visible.version} label="复制产物" content={content} />
+      <Button variant="ghost" className="artifact-action" aria-label="下载产物"
+        onClick={() => downloadArtifact(artifactFilename(kind, title, language), content)}><Download size={14} />下载</Button>
     </div>
     <div className="artifact-content">
       {panel?.diff && diffBase
@@ -113,10 +139,12 @@ function ArtifactEditor({ conversationId, artifactId, approvals }: { conversatio
             aria-label="产物内容" value={content} maxLength={200_000} onChange={(event) => setDraft(artifactId, {
               title, content: event.target.value, baseVersion: draft?.baseVersion ?? currentVersion,
             })} />}
-          <div className="artifact-preview" aria-label="产物预览">
-            {kind === "markdown" ? <div className="markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown></div>
-              : <pre><code data-language={language ?? undefined}>{content}</code></pre>}
-          </div>
+          <ArtifactPreview key={visible.version} conversationId={conversationId} onQuoted={onQuoted}
+            source={{ kind, language, title, version: visible.version, draft: editing && Boolean(draft) }}>
+            {kind === "markdown" ? <div className="markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}
+              components={artifactMarkdownComponents}>{content}</ReactMarkdown></div>
+              : <ArtifactCodeBlock content={content} language={language} />}
+          </ArtifactPreview>
         </>}
       {stale && <div className="artifact-conflict">
         <p role="alert">产物已有更新。草稿仍在，可以查看新版并重新确认保存。</p>
