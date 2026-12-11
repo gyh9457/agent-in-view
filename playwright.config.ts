@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
 const port = 3187;
@@ -18,6 +19,14 @@ export default defineConfig({
       OPENAI_MODEL_SUPPORTS_VISION: "",
       AGENT_IN_VIEW_E2E: "1",
       AGENT_IN_VIEW_TEST_MODEL: "1",
+      MCP_SERVERS: JSON.stringify([
+        {
+          id: "fixture", name: "测试文档服务", transport: "stdio", command: process.execPath,
+          args: [join(__dirname, "tests/fixtures/mcp-server.mjs")],
+          autoApproveTools: ["lookup_doc", "fail_tool", "echo_large"],
+        },
+        { id: "disabled", name: "测试停用服务", transport: "stdio", command: process.execPath, enabled: false, approval: "never" },
+      ]),
       OPENAI_CONTEXT_WINDOW: "1200",
       OPENAI_COMPACTION_THRESHOLD: "0.8",
       AGENT_IN_VIEW_DB: `test-results/playwright-${randomUUID()}.db`,

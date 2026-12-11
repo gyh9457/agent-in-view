@@ -11,6 +11,7 @@ export function ApprovalActions({ approval, reviewed, disabled }: {
 }) {
   const client = useQueryClient();
   const keys = useRef(new Map<string, string>());
+  const submitting = useRef(false);
   const mutation = useMutation({
     mutationFn: (decision: "approve" | "reject") => {
       const version = reviewed?.version;
@@ -31,16 +32,24 @@ export function ApprovalActions({ approval, reviewed, disabled }: {
       if (approval.artifactId) tasks.push(client.invalidateQueries({
         queryKey: artifactKey(approval.conversationId, approval.artifactId),
       }));
-      await Promise.all(tasks);
+      try { await Promise.all(tasks); } finally { submitting.current = false; }
     },
   });
   const publish = approval.kind === "publish_artifact";
+  const mcp = approval.kind === "tool_action" && Boolean(approval.toolServerId);
+  function decide(decision: "approve" | "reject") {
+    if (mcp) {
+      if (submitting.current) return;
+      submitting.current = true;
+    }
+    mutation.mutate(decision);
+  }
   if (approval.status !== "pending") return <ApprovalStatusLine approval={approval} />;
   return <div className="approval-actions">
     <div className="approval-buttons">
-      <Button disabled={disabled || mutation.isPending} onClick={() => mutation.mutate("reject")}>拒绝</Button>
-      <Button variant="primary" disabled={disabled || mutation.isPending} onClick={() => mutation.mutate("approve")}>
-        {publish ? "确认发布" : "允许"}
+      <Button disabled={disabled || mutation.isPending} onClick={() => decide("reject")}>拒绝</Button>
+      <Button variant="primary" disabled={disabled || mutation.isPending} onClick={() => decide("approve")}>
+        {publish ? "确认发布" : mcp ? "批准执行" : "允许"}
       </Button>
     </div>
     {mutation.isError && <p role="alert">{mutation.error.message}</p>}

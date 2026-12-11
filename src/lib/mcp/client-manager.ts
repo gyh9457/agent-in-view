@@ -3,14 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { readMcpServers, requiresMcpApproval, type McpServerConfig } from "./config";
-
-export type PublicMcpServerStatus = Pick<McpServerConfig,
-  "id" | "name" | "transport" | "enabled" | "approval" | "autoApproveTools"
-> & {
-  status: "connected" | "disconnected" | "error" | "disabled";
-  error: string | null;
-  tools: { name: string; description: string; requiresApproval: boolean }[];
-};
+import type { PublicMcpServerStatus } from "./contracts";
 
 const messages = {
   unavailable: "MCP 服务不可用。",
