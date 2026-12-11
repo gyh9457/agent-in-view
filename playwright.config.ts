@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
-const port = 3187;
+const port = Number(process.env.PLAYWRIGHT_PORT || 3187);
 const mcpCallLog = join(__dirname, "test-results", "mcp-calls.log");
 
 export default defineConfig({
