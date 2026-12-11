@@ -4,10 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Search } from "lucide-react";
 import Link from "next/link";
 import { useDeferredValue, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { LibraryItem } from "@/lib/conversations/contracts";
 import { api, libraryQueryKey } from "./api";
+import { ArtifactCodeBlock } from "./artifact-code-block";
+import { ErrorBoundary } from "./error-boundary";
+import { MarkdownContent } from "./markdown";
 import { Shell } from "./shell";
 
 export function Library({ itemId }: { itemId?: string }) {
@@ -35,9 +36,11 @@ export function Library({ itemId }: { itemId?: string }) {
           {(selectedItem ? [selectedItem, ...items.filter((item) => item.id !== itemId)] : items).map((item) => (
             <article key={item.id} className="library-item" data-selected={item.id === itemId}>
               <header><h2>{item.title}</h2><span>v{item.version}</span></header>
-              {item.kind === "markdown"
-                ? <div className="markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>{item.content}</ReactMarkdown></div>
-                : <pre><code>{item.content}</code></pre>}
+              <ErrorBoundary fallbackTitle="资料库条目渲染异常" resetKey={item.id}>
+                {item.kind === "markdown"
+                  ? <MarkdownContent content={item.content} />
+                  : <ArtifactCodeBlock content={item.content} language={item.language} />}
+              </ErrorBoundary>
               {item.sourceConversationId
                 ? <Link className="library-link" href={"/c/" + item.sourceConversationId}>返回来源会话</Link>
                 : <p className="approval-status">来源会话已删除</p>}

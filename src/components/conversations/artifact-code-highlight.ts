@@ -25,7 +25,10 @@ for (const [name, grammar] of Object.entries({
 }
 hljs.registerAliases(["sh", "shell", "zsh"], { languageName: "bash" });
 
+export const MAX_HIGHLIGHT_LENGTH = 50_000;
+
 export function highlightArtifactCode(content: string, language?: string | null) {
+  if (content.length > MAX_HIGHLIGHT_LENGTH) return null;
   const name = language?.trim().toLowerCase();
   return name && hljs.getLanguage(name) ? hljs.highlight(content, { language: name, ignoreIllegals: true }).value : null;
 }

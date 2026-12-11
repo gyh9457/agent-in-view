@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo } from "react";
-import type { Components } from "react-markdown";
 import { highlightArtifactCode } from "./artifact-code-highlight";
 import { ArtifactCopyButton } from "./artifact-copy-button";
 
@@ -20,18 +19,3 @@ export function ArtifactCodeBlock({ content, language }: { content: string; lang
     </pre>
   </div>;
 }
-
-export const artifactMarkdownComponents: Components = {
-  pre({ node, children }) {
-    const code = node?.children[0];
-    if (code?.type !== "element" || code.tagName !== "code") return <pre>{children}</pre>;
-    if (!code.children.every((child) => child.type === "text")) return <pre>{children}</pre>;
-    const source = code.children.map((child) => child.value).join("");
-    const classNames = code.properties.className;
-    const language = Array.isArray(classNames)
-      ? classNames.find((name): name is string => typeof name === "string" && name.startsWith("language-"))?.slice(9)
-      : undefined;
-    // The Markdown renderer adds one newline to the original snippet.
-    return <ArtifactCodeBlock language={language} content={source.replace(/\n$/, "")} />;
-  },
-};
