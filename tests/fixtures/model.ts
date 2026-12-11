@@ -90,6 +90,7 @@ export function createFakeModel(modelId = "test-vision") {
       const calls: { name: string; input: object }[] = [];
       const mcpLookup = text.startsWith("mcp lookup ");
       const mcpLarge = text === "mcp large";
+      const mcpPayload = text === "mcp streaming payload";
       const mcpFailure = text.startsWith("mcp fail ");
       const mcpCrash = text === "mcp crash";
       const mcpWriting = text.startsWith("mcp write ");
@@ -98,6 +99,9 @@ export function createFakeModel(modelId = "test-vision") {
         calls.push({ name: "mcp__fixture__lookup_doc", input: { query: text.slice(11) } });
       }
       if (!lastTool && mcpLarge) calls.push({ name: "mcp__fixture__echo_large", input: {} });
+      if (!lastTool && mcpPayload) {
+        calls.push({ name: "mcp__fixture__lookup_doc", input: { query: "preview-start" + "\n".repeat(10_500) + "preview-end" } });
+      }
       if (!lastTool && mcpFailure) calls.push({ name: "mcp__fixture__fail_tool", input: { mode: text.slice(9) } });
       if (!lastTool && mcpCrash) calls.push({ name: "mcp__fixture__crash_once", input: {} });
       if (!lastTool && text === "mcp oversized") {
@@ -107,7 +111,10 @@ export function createFakeModel(modelId = "test-vision") {
         const writes = prompt.slice(userIndex + 1).flatMap((message) => message.role === "tool" ? message.content : [])
           .filter((part) => part.type === "tool-result" && part.toolName === "mcp__fixture__write_note").length;
         if (writes === 0 || (text === "mcp write twice" && writes === 1)) {
-          calls.push({ name: "mcp__fixture__write_note", input: { text: writes === 0 ? text.slice(10) : "second note" } });
+          const input = text === "mcp write structured note"
+            ? { text: "structured note", values: Array<number>(4_500).fill(0) }
+            : { text: writes === 0 ? text.slice(10) : "second note" };
+          calls.push({ name: "mcp__fixture__write_note", input });
         }
         if (writes === 0 && text === "mcp write parallel") {
           calls.push({ name: "mcp__fixture__write_note", input: { text: "parallel note" } });
@@ -129,8 +136,10 @@ export function createFakeModel(modelId = "test-vision") {
       if (!lastTool && deletion) calls.push({ name: "deleteLibraryItem", input: { libraryItemId: text.slice(12) } });
       if (!lastTool && searching) calls.push({ name: "searchLibrary", input: { query: text.slice(15) } });
       const slowArtifact = text === "slow artifact input";
-      if (!lastTool && slowArtifact) {
-        calls.push({ name: "createArtifact", input: { title: "慢速计划", kind: "markdown", content: "# 计划" } });
+      const largeArtifact = text === "large artifact input";
+      if (!lastTool && (slowArtifact || largeArtifact)) {
+        const content = largeArtifact ? "x".repeat(41_000) + "preview-end" : "# 计划";
+        calls.push({ name: "createArtifact", input: { title: "慢速计划", kind: "markdown", content } });
       }
       if (!lastTool && text === "create artifacts") {
         calls.push(
@@ -178,14 +187,20 @@ export function createFakeModel(modelId = "test-vision") {
         stream: new ReadableStream({
           async start(controller) {
             if (calls.length) {
-              if (slowArtifact) {
+              if (slowArtifact || largeArtifact || mcpPayload) {
                 controller.enqueue({ type: "text-start", id: "opening" });
-                controller.enqueue({ type: "text-delta", id: "opening", delta: "正在准备产物。" });
+                controller.enqueue({ type: "text-delta", id: "opening", delta: mcpPayload ? "正在准备查询。" : "正在准备产物。" });
                 controller.enqueue({ type: "text-end", id: "opening" });
-                controller.enqueue({ type: "tool-input-start", id: "call-" + prompt.length + "-0", toolName: "createArtifact" });
-                controller.enqueue({ type: "tool-input-delta", id: "call-" + prompt.length + "-0", delta: '{"title":' });
-                await new Promise((resolve) => setTimeout(resolve, 4500));
-                controller.enqueue({ type: "tool-input-end", id: "call-" + prompt.length + "-0" });
+                const id = "call-" + prompt.length + "-0";
+                const call = calls[0];
+                const input = JSON.stringify(call.input);
+                const firstDelta = mcpPayload ? '{"query":"preview-start' : '{"title":"慢速计划"';
+                controller.enqueue({ type: "tool-input-start", id, toolName: call.name });
+                await delay(2_000);
+                controller.enqueue({ type: "tool-input-delta", id, delta: firstDelta });
+                await delay(2_500);
+                controller.enqueue({ type: "tool-input-delta", id, delta: input.slice(firstDelta.length) });
+                controller.enqueue({ type: "tool-input-end", id });
               }
               calls.forEach((call, index) => controller.enqueue({
                 type: "tool-call", toolCallId: "call-" + prompt.length + "-" + index, toolName: call.name, input: JSON.stringify(call.input),
