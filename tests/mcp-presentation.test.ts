@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { inspectMcpOutput, parseMcpToolName } from "@/lib/mcp/presentation";
+import { getMcpToolStatus, inspectMcpOutput, parseMcpToolName } from "@/lib/mcp/presentation";
 
 describe("MCP tool presentation", () => {
   test("reads namespaced tools and preserves separators inside the tool name", () => {
@@ -25,5 +25,17 @@ describe("MCP tool presentation", () => {
     expect(inspectMcpOutput({ status: "ok", text: 1, truncated: "true" })).toMatchObject({
       status: "ok", text: undefined, truncated: false,
     });
+  });
+
+  test.each(["failed", "stopped"] as const)("shows a %s run over streaming input", (runStatus) => {
+    expect(getMcpToolStatus({ state: "input-streaming", runStatus })).toBe(runStatus);
+  });
+
+  test("uses a terminal tool outcome even when the run ends differently", () => {
+    expect(getMcpToolStatus({ state: "output-available", runStatus: "failed" })).toBe("completed");
+    expect(getMcpToolStatus({ state: "output-denied", runStatus: "stopped" })).toBe("rejected");
+    expect(getMcpToolStatus({ state: "output-error", runStatus: "stopped" })).toBe("failed");
+    expect(getMcpToolStatus({ state: "input-streaming", approvalStatus: "cancelled", runStatus: "stopped" })).toBe("cancelled");
+    expect(getMcpToolStatus({ state: "input-streaming", runStatus: "running" })).toBe("streaming");
   });
 });

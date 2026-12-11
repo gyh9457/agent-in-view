@@ -6,6 +6,7 @@ import { Download, ExternalLink, FileText, ImageOff, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { AttachmentReference } from "@/lib/conversations/contracts";
+import { ATTACHMENT_PREVIEW_CHARS, ATTACHMENT_PREVIEW_LINES, slicePreviewText } from "./payload-preview";
 
 function formatSize(bytes: number) {
   const format = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
@@ -85,6 +86,12 @@ function TextPreview({ attachment }: { attachment: AttachmentReference }) {
     retry: false,
   });
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const [limit, setLimit] = useState<number>();
+  const preview = data === undefined ? undefined : slicePreviewText(
+    data,
+    limit ?? ATTACHMENT_PREVIEW_CHARS,
+    limit === undefined ? ATTACHMENT_PREVIEW_LINES : undefined,
+  );
 
   async function copy() {
     if (data === undefined) return;
@@ -99,12 +106,16 @@ function TextPreview({ attachment }: { attachment: AttachmentReference }) {
   return <>
     {isPending && <p role="status">正在加载附件…</p>}
     {isError && <p role="alert">附件不可用，无法预览。</p>}
-    {data !== undefined && <pre><code>{data}</code></pre>}
     <div className="actions">
       {copyStatus === "copied" && <span role="status">已复制</span>}
       {copyStatus === "failed" && <span role="alert">复制失败，请选中文本后手动复制。</span>}
       <Button disabled={data === undefined} onClick={() => void copy()}>复制全文</Button>
       <DownloadLink attachment={attachment} />
     </div>
+    {preview && <pre><code>{preview.visibleText}</code></pre>}
+    {preview?.truncated && <div className="actions payload-preview-actions">
+      <span>已显示 {preview.visibleChars} / {preview.totalChars} 字符</span>
+      <Button variant="ghost" onClick={() => setLimit((current) => (current ?? preview.visibleChars) + ATTACHMENT_PREVIEW_CHARS)}>加载更多</Button>
+    </div>}
   </>;
 }

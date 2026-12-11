@@ -1,3 +1,6 @@
+import type { ToolUIPart } from "ai";
+import type { ApprovalStatus, RunTraceSummary } from "@/lib/conversations/contracts";
+
 export function parseMcpToolName(name: string, knownServerIds: Iterable<string> = []) {
   const match = /^mcp__([a-zA-Z0-9_-]+?)__([a-zA-Z0-9_-]+)$/.exec(name);
   if (!match) return null;
@@ -10,6 +13,22 @@ export function parseMcpToolName(name: string, knownServerIds: Iterable<string> 
     }
   }
   return { serverId, toolName };
+}
+
+export function getMcpToolStatus({ state, outputStatus, approvalStatus, runStatus }: {
+  state: ToolUIPart["state"];
+  outputStatus?: NonNullable<ReturnType<typeof inspectMcpOutput>>["status"];
+  approvalStatus?: ApprovalStatus;
+  runStatus?: RunTraceSummary["status"];
+}) {
+  if (outputStatus === "rejected" || approvalStatus === "rejected" || state === "output-denied") return "rejected";
+  if (approvalStatus === "cancelled") return "cancelled";
+  if (outputStatus === "error" || state === "output-error") return "failed";
+  if (state === "output-available") return "completed";
+  if (runStatus === "failed" || runStatus === "stopped") return runStatus;
+  if (state === "input-streaming") return "streaming";
+  if (approvalStatus === "pending") return "awaiting_approval";
+  return "running";
 }
 
 export function inspectMcpOutput(output: unknown) {
