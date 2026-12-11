@@ -6,6 +6,7 @@ import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { RunTraceDetail, RunTraceSpan, RunTraceSummary } from "@/lib/conversations/contracts";
+import { parseMcpToolName } from "@/lib/mcp/presentation";
 import { api, runTraceKey } from "./api";
 
 const statusLabels = {
@@ -42,9 +43,14 @@ function SpanList({ spans }: { spans: RunTraceSpan[] }) {
   return <ol className="trace-spans">{spans.map((span) => {
     const name = span.kind === "step" ? `模型第 ${span.stepIndex} 步`
       : span.kind === "compaction" ? "上下文压缩" : span.toolName;
+    const mcp = span.kind === "tool" && span.toolName && parseMcpToolName(span.toolName);
     return <li key={span.id}>
       <span className="trace-span-name">{name}</span>
-      <span>{statusLabels[span.status]} · {duration(span.durationMs)}</span>
+      {mcp ? <>
+        <span className="status-badge" data-status={span.status}>{statusLabels[span.status]}</span>
+        {span.status !== "awaiting_approval" && span.approvalWaitMs === null &&
+          <span>执行耗时 {duration(span.durationMs)}</span>}
+      </> : <span>{statusLabels[span.status]} · {duration(span.durationMs)}</span>}
       {span.kind !== "tool" && <span>{tokens(span.inputTokens, span.outputTokens)}</span>}
       {span.finishReason && <span>结束原因 {finishReasons[span.finishReason] ?? span.finishReason}</span>}
       {span.approvalWaitMs !== null && <span>审批等待 {duration(span.approvalWaitMs)}</span>}

@@ -77,19 +77,24 @@ export class RunService {
         return;
       }
       const tracedModel = observeModelSteps(languageModel, (input) => startTrace(input).id, updateTrace);
+      const builtIns = conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } }));
+      const mcp = process.env.MCP_SERVERS?.trim()
+        ? await (await import("@/lib/mcp/run-tools")).discoverMcpRunTools(builtIns, abort.signal)
+        : undefined;
+      const toolDefinitions = mcp ? { ...builtIns, ...mcp.definitions } : builtIns;
       let steps = 0;
       let resumedAfterApproval = false;
       let pendingHistory = history;
+      const resolved = new Set<string>();
       while ((steps < 10 || resumedAfterApproval) && !abort.signal.aborted) {
         const budget = Math.max(1, 10 - steps);
         const prompt = resumedAfterApproval ? conversationSystem(this.store, run.conversationId, checkpoint, run.retry, run.modelContextWindow ?? undefined) : system;
         const firstRequest = steps === 0;
         resumedAfterApproval = false;
-        const resolved = new Set(this.store.getToolApprovals(run.id).map(({ id }) => id));
         const tools = new Map<string, number>();
         const result = streamText({
           model: tracedModel,
-          tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
+          tools: toolDefinitions,
           system: prompt,
           messages: await convertToModelMessages(pendingHistory, {
             ignoreIncompleteToolCalls: true,
@@ -103,14 +108,18 @@ export class RunService {
           experimental_onToolCallStart: ({ toolCall: { toolCallId, toolName } }) => {
             tools.set(toolCallId, startTrace({ kind: "tool", toolCallId, toolName }).id);
           },
-          experimental_onToolCallFinish: ({ toolCall: { toolCallId }, success, durationMs, output }) => {
+          experimental_onToolCallFinish: ({ toolCall: { toolCallId, toolName }, success, durationMs, output }) => {
             const span = tools.get(toolCallId);
             if (span === undefined) return;
-            const conflict = success && typeof output === "object" && output !== null &&
-              "status" in output && output.status === "version_conflict";
+            const isMcp = mcp?.metadata.has(toolName);
+            const result = success && typeof output === "object" && output !== null && "status" in output ? output : null;
+            const toolError = result?.status === "version_conflict" ? "产物版本已变更。"
+              : isMcp && result?.status === "error" && "error" in result && typeof result.error === "string" ? result.error
+              : success ? null : "工具调用失败。";
+            const stopped = isMcp && !success && abort.signal.aborted;
             updateTrace(span, {
-              status: success && !conflict ? "completed" : "failed", durationMs: Math.round(durationMs),
-              error: conflict ? "产物版本已变更。" : success ? null : "工具调用失败。",
+              status: stopped ? "stopped" : toolError === null ? "completed" : "failed",
+              durationMs: Math.round(durationMs), error: stopped ? null : toolError,
             });
             tools.delete(toolCallId);
           },
@@ -140,32 +149,55 @@ export class RunService {
             const span = startTrace({ kind: "tool", toolCallId: chunk.toolCallId, toolName: chunk.toolName });
             updateTrace(span.id, { status: "failed", error: "工具参数无效。" });
           }
-          if (chunk.type === "tool-input-available" && chunk.toolName === "deleteLibraryItem") {
-            const span = startTrace({ kind: "tool", toolCallId: chunk.toolCallId, toolName: chunk.toolName });
+          const target = chunk.type === "tool-input-available" ? mcp?.metadata.get(chunk.toolName) : undefined;
+          if (chunk.type === "tool-input-available" && (chunk.toolName === "deleteLibraryItem" || target?.requiresApproval)) {
+            const { toolCallId, toolName, input } = chunk;
+            const span = startTrace({ kind: "tool", toolCallId, toolName });
             try {
-              const { libraryItemId } = deleteLibraryItemInput.parse(chunk.input);
-              const approval = this.store.requestDelete(run, chunk.toolCallId, libraryItemId, span.id);
+              const approval = target ? this.store.requestToolApproval(run, {
+                toolCallId, toolName, serverId: target.serverId, serverName: target.serverName, displayName: target.toolName, input,
+              }, span.id) : this.store.requestDelete(run, toolCallId, deleteLibraryItemInput.parse(input).libraryItemId, span.id);
               publish({ type: "data-approval", data: { approvalId: approval.id } });
             } catch (error) {
               updateTrace(span.id, { status: "failed", error: "无法请求审批。" });
-              publish({ type: "tool-output-error", toolCallId: chunk.toolCallId, errorText: error instanceof Error ? error.message : "无法请求审批。" });
+              publish({ type: "tool-output-error", toolCallId, errorText: error instanceof Error ? error.message : "无法请求审批。" });
               throw error;
             }
           }
           if (chunk.type === "tool-output-error") throw new Error(chunk.errorText);
         }
-        const requested = this.store.getToolApprovals(run.id).filter(({ id }) => !resolved.has(id));
-        if (!requested.length || abort.signal.aborted) break;
+        if (abort.signal.aborted || !this.store.getToolApprovals(run.id).some(({ id }) => !resolved.has(id))) break;
         while (!abort.signal.aborted && this.store.getRun(run.id).status === "awaiting_approval") {
           await this.wait(state, abort.signal);
         }
         if (abort.signal.aborted) break;
         for (const approval of this.store.getToolApprovals(run.id)) {
-          if (resolved.has(approval.id) || !approval.toolCallId) continue;
-          publish({
-            type: "tool-output-available", toolCallId: approval.toolCallId,
-            output: { status: approval.status, libraryItemId: approval.libraryItemId },
-          });
+          const { id, status, libraryItemId, toolCallId, toolName, toolServerId, toolServerName, toolDisplayName, toolInput } = approval;
+          if (resolved.has(id) || !toolCallId || (status !== "approved" && status !== "rejected")) continue;
+          resolved.add(id);
+          if (libraryItemId) {
+            publish({ type: "tool-output-available", toolCallId, output: { status, libraryItemId } });
+            continue;
+          }
+          const target = { serverId: toolServerId, serverName: toolServerName, toolName: toolDisplayName };
+          if (status === "rejected") {
+            publish({ type: "tool-output-available", toolCallId, output: { ...target, status, message: "用户拒绝执行此工具。" } });
+            continue;
+          }
+          const span = startTrace({ kind: "tool", toolCallId, toolName });
+          const execute = toolName ? mcp?.approvalExecutors.get(toolName) : undefined;
+          let output;
+          try {
+            output = execute && toolInput !== null
+              ? await execute(JSON.parse(toolInput), abort.signal)
+              : { ...target, status: "error" as const, code: "unavailable", error: "MCP 服务不可用。" };
+            abort.signal.throwIfAborted();
+          } catch (error) {
+            updateTrace(span.id, abort.signal.aborted ? { status: "stopped" } : { status: "failed", error: "工具调用失败。" });
+            throw error;
+          }
+          updateTrace(span.id, output.status === "error" ? { status: "failed", error: output.error } : { status: "completed" });
+          publish({ type: "tool-output-available", toolCallId, output });
         }
         const assistant = await assistantMessage(this.store.events(run.id, 0));
         pendingHistory = assistant ? [...history, assistant] : history;

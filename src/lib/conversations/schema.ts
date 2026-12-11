@@ -121,6 +121,11 @@ export const approvals = sqliteTable("approvals", {
   libraryItemId: text("library_item_id"),
   libraryItemTitle: text("library_item_title"),
   toolCallId: text("tool_call_id"),
+  toolName: text("tool_name"),
+  toolServerId: text("tool_server_id"),
+  toolServerName: text("tool_server_name"),
+  toolDisplayName: text("tool_display_name"),
+  toolInput: text("tool_input"),
   createdAt: text("created_at").notNull(),
   decidedAt: text("decided_at"),
 }, (table) => [index("approvals_conversation").on(table.conversationId)]);

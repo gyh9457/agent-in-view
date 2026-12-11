@@ -72,6 +72,32 @@ test("preserves an inherited tool rejection in a branch export", async () => {
   expect(markdown).toContain("deleteLibraryItem：已拒绝");
 });
 
+test("exports an MCP approval label and a separate soft failure status", async () => {
+  const store = getStore();
+  const { conversation, run } = store.create("Record a note");
+  const request = {
+    toolCallId: "mcp-note", toolName: "mcp__docs__write_note",
+    serverId: "docs", serverName: "本地[文档]", displayName: "write.note",
+    input: { text: "private note" },
+  };
+  const approval = store.requestToolApproval(run, request, 0);
+  store.decide(conversation.id, approval.id, { decision: "approve", idempotencyKey: "approve-note" });
+  store.finish(run, "completed", null, {
+    id: run.id,
+    role: "assistant",
+    parts: [{
+      type: "dynamic-tool", toolName: request.toolName, toolCallId: request.toolCallId,
+      state: "output-available", input: request.input,
+      output: { status: "error", code: "isError", error: "private error" },
+    }],
+  });
+
+  const markdown = await (await exported(conversation.id)).text();
+  expect(markdown).toContain("- 审批：MCP 工具 本地\\[文档\\] / write.note（已批准）");
+  expect(markdown).toContain("- 工具：mcp\\_\\_docs\\_\\_write\\_note：失败");
+  expect(markdown).not.toMatch(/资料库条目|private/);
+});
+
 test("exports visible dialogue, attachment metadata, tool statuses, approvals and the latest artifact summary", async () => {
   const store = getStore();
   const { conversation, run } = store.create("My question", [{

@@ -51,3 +51,7 @@ _Avoid_：Provider、Endpoint、ModelConfig
 **执行轨迹（Run Trace）**：
 某次 **执行轮次** 的持久化观测记录，按时间顺序记录前置 **上下文压缩**、模型推理步、工具调用、**审批**等待及显式重试关联的耗时、Token 用量与结果状态。
 _Avoid_：Telemetry、Span Log、Audit Log
+
+**MCP 服务（MCP Server）**：
+由服务端静态配置声明的本地外部工具提供方，以标准 MCP 协议（一期为本地 `stdio` 子进程）接入并通过命名空间向 **会话** 暴露外部工具，其调用按配置策略直通或触发内联 **审批**，与工作台内置工具区分。
+_Avoid_：Plugin、Extension、Integration

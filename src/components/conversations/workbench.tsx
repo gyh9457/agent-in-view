@@ -27,6 +27,7 @@ import { AttachmentCard } from "./attachment-preview";
 import { AttachmentInput } from "./attachment-input";
 import { useModelCatalog } from "./model-picker";
 import { RunTrace } from "./run-trace";
+import { McpStatusPanel, useMcpServers } from "./mcp-status-panel";
 
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
@@ -37,6 +38,7 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
   const router = useRouter();
   const client = useQueryClient();
   const catalog = useModelCatalog();
+  const mcpServers = useMcpServers();
   const [selection, setSelection] = useState<string | null>(null);
   const modelId = selection ?? catalog.data?.defaultModelId ?? null;
   const model = catalog.data?.models.find(({ id }) => id === modelId);
@@ -53,6 +55,7 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
     },
   });
   return <main className="new-conversation">
+    <McpStatusPanel query={mcpServers} />
     <h1>新会话</h1>
     <Composer draftKey={newConversationDraftKey} send={create.mutate} busy={create.isPending || create.isSuccess}
       modelPicker={{ models: catalog.data?.models ?? [], modelId, model, onChange: setSelection, disabled: create.isPending || create.isSuccess }} />
@@ -96,6 +99,8 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const router = useRouter();
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const catalog = useModelCatalog();
+  const mcpServers = useMcpServers();
+  const mcpServerNames = new Map(mcpServers.data?.servers.map(({ id, name }) => [id, name]));
   const switchModel = useMutation({
     mutationFn: (modelId: string) => api<Conversation>("/api/conversations/" + id, "PATCH", { modelId }),
     onSuccess: async (conversation) => {
@@ -296,6 +301,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         </Link>}
       </div>
       <div className="chat-heading-actions">
+        <McpStatusPanel query={mcpServers} />
         <Button className="conversation-export-button" variant="ghost" aria-label="导出 Markdown" disabled={!canExport} nativeButton={!canExport}
           render={canExport ? <a href={`/api/conversations/${encodeURIComponent(id)}/export`} download /> : undefined}>
           <Download size={16} aria-hidden="true" /><span>导出 Markdown</span>
@@ -341,7 +347,8 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
                 <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{part.text}</ReactMarkdown>
               </div>;
               if (isAttachmentPart(part)) return <AttachmentCard key={part.data.id} attachment={part.data} />;
-              return <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact} />;
+              return <ToolPart key={index} part={part} approvals={approvals} inherited={inherited} openArtifact={openArtifact}
+                mcpServerNames={mcpServerNames} runStatus={trace?.status} />;
             })}
               {message.role === "user" && savedMessageIds.has(message.id) && <Button className="message-action" variant="ghost" disabled={branchBusy}
                 onClick={() => {
