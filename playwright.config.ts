@@ -3,11 +3,13 @@ import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
 const port = 3187;
+const mcpCallLog = join(__dirname, "test-results", "mcp-calls.log");
 
 export default defineConfig({
   testDir: "./tests",
   testMatch: "**/*.e2e.ts",
   workers: 1,
+  metadata: { mcpCallLog },
   use: { baseURL: `http://127.0.0.1:${port}`, browserName: "chromium" },
   webServer: {
     command: `pnpm dev --hostname 127.0.0.1 --port ${port}`,
@@ -23,6 +25,7 @@ export default defineConfig({
         {
           id: "fixture", name: "测试文档服务", transport: "stdio", command: process.execPath,
           args: [join(__dirname, "tests/fixtures/mcp-server.mjs")],
+          env: { MCP_FIXTURE_CALL_LOG: mcpCallLog },
           autoApproveTools: ["lookup_doc", "fail_tool", "echo_large"],
         },
         { id: "disabled", name: "测试停用服务", transport: "stdio", command: process.execPath, enabled: false, approval: "never" },

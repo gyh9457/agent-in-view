@@ -1,9 +1,10 @@
+import { existsSync, readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 test("opens the read-only MCP catalog with the keyboard and refreshes connections", async ({ page }) => {
   await page.goto("/");
   const trigger = page.getByRole("button", { name: /MCP 工具/ });
-  await expect(trigger).toContainText("2");
+  await expect(trigger).toHaveAccessibleName(/MCP 工具\s*2 个服务/);
   await trigger.focus();
   await trigger.press("Enter");
   const dialog = page.getByRole("dialog", { name: "MCP 服务" });
@@ -46,7 +47,30 @@ test("shows the MCP empty state and surfaces a configuration error without disab
   await expect(page.getByText("已收到：chat with an unavailable MCP catalog")).toBeVisible();
 });
 
-test("restores pending MCP approval after refresh, then persists approve and reject decisions", async ({ page }) => {
+test("streams an auto-approved MCP lookup and records its completed trace span", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill("mcp lookup release notes");
+  await composer.press("Enter");
+  const tool = page.getByRole("button", { name: /测试文档服务 \/ lookup_doc.*MCP.*成功/ });
+  await tool.click();
+  const reply = page.getByRole("article").filter({ has: tool });
+  await expect(reply.getByText("Fixture document: release notes", { exact: true })).toBeVisible();
+  await expect(reply.getByText("MCP result: Fixture document: release notes", { exact: true })).toBeVisible();
+  await expect(reply.getByRole("region", { name: "MCP 工具审批" })).toHaveCount(0);
+  await reply.getByRole("button", { name: /执行轨迹.*已完成/ }).click();
+  const span = reply.getByRole("region", { name: "执行轨迹明细" })
+    .getByRole("listitem").filter({ hasText: "mcp__fixture__lookup_doc" });
+  await expect(span.getByText("已完成", { exact: true })).toBeVisible();
+  await expect(span.getByText(/执行耗时 [\d.]+ (毫秒|秒)/)).toBeVisible();
+});
+
+test("restores MCP approval after refresh and executes only the approved tool", async ({ page }, testInfo) => {
+  const callLog = testInfo.config.metadata.mcpCallLog as string;
+  const writeCalls = () => existsSync(callLog)
+    ? readFileSync(callLog, "utf8").split("\n").filter((name) => name === "write_note").length
+    : 0;
+  const initialWriteCalls = writeCalls();
   const composer = page.getByRole("textbox", { name: "输入消息" });
   const approval = page.getByRole("region", { name: "MCP 工具审批" });
   await page.goto("/");
@@ -68,11 +92,13 @@ test("restores pending MCP approval after refresh, then persists approve and rej
   });
   await expect(approval.getByRole("alert")).toBeVisible();
   expect(decisionKeys).toHaveLength(1);
+  expect(writeCalls()).toBe(initialWriteCalls);
   await approve.click();
   await expect(approval).toContainText("已批准");
   expect(decisionKeys).toEqual([decisionKeys[0], decisionKeys[0]]);
   await expect(page.getByRole("button", { name: /测试文档服务 \/ write_note.*MCP.*成功/ })).toBeVisible();
-  await expect(page.getByText("MCP result: Fixture note 1 recorded.")).toBeVisible();
+  await expect(page.getByText(/^MCP result: Fixture note \d+ recorded\.$/)).toBeVisible();
+  expect(writeCalls()).toBe(initialWriteCalls + 1);
 
   await composer.fill("mcp write rejected note");
   await composer.press("Enter");
@@ -81,12 +107,25 @@ test("restores pending MCP approval after refresh, then persists approve and rej
   await expect(page.getByText(/^MCP rejected:/)).toBeVisible();
   await page.reload();
   await expect(rejected).toContainText("已拒绝");
-  await expect(approval.filter({ hasText: "accepted note" })).toContainText("已批准");
-  await page.getByRole("button", { name: /执行轨迹.*已完成/ }).first().click();
-  const trace = page.getByRole("region", { name: "执行轨迹明细" });
-  await expect(trace.getByText("mcp__fixture__write_note", { exact: true })).toHaveCount(2);
-  await expect(trace.getByText(/审批等待 [\d.]+ (毫秒|秒)/)).toBeVisible();
-  await expect(trace.getByText(/执行耗时 [\d.]+ (毫秒|秒)/)).toBeVisible();
+  const accepted = approval.filter({ hasText: "accepted note" });
+  await expect(accepted).toContainText("已批准");
+  const acceptedReply = page.getByRole("article").filter({ has: accepted });
+  await acceptedReply.getByRole("button", { name: /执行轨迹.*已完成/ }).click();
+  const acceptedSpans = acceptedReply.getByRole("region", { name: "执行轨迹明细" })
+    .getByRole("listitem").filter({ hasText: "mcp__fixture__write_note" });
+  await expect(acceptedSpans).toHaveCount(2);
+  await expect(acceptedSpans.filter({ hasText: "已批准" }).getByText(/审批等待 [\d.]+ (毫秒|秒)/)).toBeVisible();
+  await expect(acceptedSpans.filter({ hasText: "已完成" }).getByText(/执行耗时 [\d.]+ (毫秒|秒)/)).toBeVisible();
+
+  const rejectedReply = page.getByRole("article").filter({ has: rejected });
+  await rejectedReply.getByRole("button", { name: /执行轨迹.*已完成/ }).click();
+  const rejectedSpan = rejectedReply.getByRole("region", { name: "执行轨迹明细" })
+    .getByRole("listitem").filter({ hasText: "mcp__fixture__write_note" });
+  await expect(rejectedSpan).toHaveCount(1);
+  await expect(rejectedSpan.getByText("已拒绝", { exact: true })).toBeVisible();
+  await expect(rejectedSpan.getByText(/审批等待 [\d.]+ (毫秒|秒)/)).toBeVisible();
+  await expect(rejectedSpan.getByText(/执行耗时/)).toHaveCount(0);
+  expect(writeCalls()).toBe(initialWriteCalls + 1);
 });
 
 test("shows a soft failure in the MCP tool card and execution trace while the reply continues", async ({ page }) => {

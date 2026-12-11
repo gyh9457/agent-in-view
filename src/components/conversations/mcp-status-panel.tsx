@@ -61,7 +61,7 @@ export function McpStatusPanel({ query }: { query: UseQueryResult<McpServerCatal
   }}>
     <Dialog.Trigger render={<Button className="mcp-tools-button" variant="ghost" />}>
       <Cable size={16} aria-hidden="true" />MCP 工具
-      {servers.length > 0 && <span className="status-badge" aria-label={`${servers.length} 个服务`}>{servers.length}</span>}
+      {servers.length > 0 && <span className="status-badge">{servers.length}<span className="sr-only"> 个服务</span></span>}
     </Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="modal-backdrop" />
