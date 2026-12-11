@@ -12,6 +12,8 @@ import { AttachmentCard } from "./attachment-preview";
 import { AttachmentInput } from "./attachment-input";
 import { ErrorBoundary } from "./error-boundary";
 import { MarkdownContent } from "./markdown";
+import { ReasoningPart } from "./reasoning-part";
+import { isVisibleReasoningOutput } from "./reasoning-presentation";
 import { RunTrace } from "./run-trace";
 import { ToolPart } from "./tool-part";
 import { attachmentSubmission, editMessageDraftKey, useAttachmentDraft } from "./ui-state";
@@ -117,6 +119,7 @@ export const ConversationMessage = memo(function ConversationMessage({
   onOpenArtifact,
 }: ConversationMessageProps) {
   const editDraftKey = isEditing ? editMessageDraftKey(conversationId, message.id) : undefined;
+  const lastOutputIndex = message.role === "assistant" ? message.parts.findLastIndex(isVisibleReasoningOutput) : -1;
 
   return (
     <Fragment>
@@ -137,6 +140,9 @@ export const ConversationMessage = memo(function ConversationMessage({
           ) : (
             <>
               {message.parts.map((part, partIndex) => {
+                if (message.role === "assistant" && part.type === "reasoning") {
+                  return <ReasoningPart key={partIndex} part={part} hasLaterOutput={lastOutputIndex > partIndex} />;
+                }
                 if (part.type === "text") {
                   return (
                     <ErrorBoundary key={partIndex} fallbackTitle="消息正文渲染异常" resetKey={`${message.id}:${partIndex}`}>

@@ -715,6 +715,19 @@ input:focus {
   padding: 0.15rem 0.25rem;
 }
 
+.assistant-waiting {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.5rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
 .chat-footer {
   display: flex;
   flex-direction: column;
@@ -1443,6 +1456,13 @@ input:focus {
   overflow-wrap: anywhere;
 }
 
+.payload-preview-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
 .artifact-card-button {
   margin: 0.6rem 0.85rem;
 }
@@ -1485,6 +1505,8 @@ input:focus {
   max-height: 12rem;
   margin: 0;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   padding: 0.45rem 0.6rem;
   background: var(--card);
   border: 1px solid var(--amber-border);

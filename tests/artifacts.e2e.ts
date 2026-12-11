@@ -290,13 +290,13 @@ test("replays an in-progress tool call without duplicating its card or opening t
   const id = await start(page, "slow artifact input");
   const opening = page.getByText("正在准备产物。", { exact: true });
   await expect(opening).toBeVisible();
-  await expect(page.getByRole("button", { name: "createArtifact 执行中" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "createArtifact 生成参数中" })).toBeVisible();
   expect((await snapshot(page, id)).activeRun?.status).toBe("running");
 
   await page.reload();
   await expect(page.getByText(/已收到：slow artifact input/)).toBeVisible({ timeout: 10_000 });
   await expect(opening).toHaveCount(1);
   await expect(page.getByRole("button", { name: "createArtifact 成功" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "createArtifact 执行中" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "createArtifact 生成参数中" })).toHaveCount(0);
   expect((await snapshot(page, id)).artifacts).toHaveLength(1);
 });
