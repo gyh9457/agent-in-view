@@ -1,4 +1,5 @@
 import type { ArtifactKind } from "@/lib/conversations/contracts";
+import { downloadFilename } from "@/lib/download-filename";
 
 const extensions = new Map(Object.entries({
   ts: "ts", typescript: "ts", tsx: "tsx",
@@ -15,9 +16,7 @@ const extensions = new Map(Object.entries({
 
 export function artifactFilename(kind: ArtifactKind, title: string, language?: string | null) {
   const extension = "." + (kind === "markdown" ? "md" : extensions.get(language?.trim().toLowerCase() ?? "") ?? "txt");
-  let name = title.replace(/[<>:"/\\|?*\p{Cc}]/gu, " ").replace(/\s+/g, " ").trim().replace(/^[. ]+|[. ]+$/g, "") || "artifact";
-  if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.|$)/i.test(name)) name = "_" + name;
-  return name.toLowerCase().endsWith(extension) && name.length > extension.length ? name : name + extension;
+  return downloadFilename(title, extension, "artifact");
 }
 
 export function downloadArtifact(filename: string, content: string) {

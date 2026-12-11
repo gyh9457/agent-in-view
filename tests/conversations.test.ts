@@ -26,7 +26,7 @@ test("creates, restores, renames and removes a conversation", async () => {
     body: JSON.stringify({ title: "工作记录" }),
   }), route);
   expect(renamed.status).toBe(200);
-  expect(await (await list.GET()).json()).toMatchObject([{ id, title: "工作记录" }]);
+  expect(await (await list.GET(new Request("http://local"))).json()).toMatchObject([{ id, title: "工作记录" }]);
 
   expect((await item.DELETE(new Request("http://local"), route)).status).toBe(204);
   expect((await item.GET(new Request("http://local"), route)).status).toBe(404);

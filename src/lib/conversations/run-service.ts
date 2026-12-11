@@ -227,20 +227,25 @@ export class RunService {
     this.store.finish(orphan, "failed", "服务已重启。已保留此次执行的结果，可以重试。", partial);
   }
 
-  async recover(id: string): Promise<ConversationSnapshot> {
+  async recoverTranscript(id: string) {
     await this.reconcile(id);
     const base = this.store.recover(id);
-    const { usage } = await readContext(this.store, id, base.compactionCheckpoints.at(-1), base.activeRun ?? undefined);
     const message = base.prefix.length ? await assistantMessage(base.prefix) : undefined;
-    return { ...base, contextUsage: usage, messages: message ? [...base.messages, message] : base.messages };
+    return { ...base, messages: message ? [...base.messages, message] : base.messages };
   }
 
-  async list() {
+  async recover(id: string): Promise<ConversationSnapshot> {
+    const transcript = await this.recoverTranscript(id);
+    const { usage } = await readContext(this.store, id, transcript.compactionCheckpoints.at(-1), transcript.activeRun ?? undefined);
+    return { ...transcript, contextUsage: usage };
+  }
+
+  async list(query?: string) {
     const conversations = this.store.list();
     const orphaned = conversations.filter(({ activeRunId }) => activeRunId && !this.active.has(activeRunId));
-    if (orphaned.length === 0) return conversations;
-    await Promise.all(orphaned.map(({ id }) => this.reconcile(id)));
-    return this.store.list();
+    if (orphaned.length) await Promise.all(orphaned.map(({ id }) => this.reconcile(id)));
+    if (query) return this.store.search(query);
+    return orphaned.length ? this.store.list() : conversations;
   }
 
   async stop(id: string, runId: string) {

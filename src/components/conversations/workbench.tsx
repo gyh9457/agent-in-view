@@ -3,7 +3,7 @@
 import { useChat } from "@ai-sdk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateId, type UIMessage } from "ai";
-import { ArrowDown, GitBranch, PanelRightOpen } from "lucide-react";
+import { ArrowDown, Download, GitBranch, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -285,6 +285,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     });
   }
 
+  const canExport = snapshot.messages.length > 0;
   return <Group className="chat-layout" orientation="horizontal">
     <Panel id="conversation" minSize={compact ? 0 : "20rem"}><main className="conversation-chat">
     <header className="chat-heading">
@@ -294,8 +295,14 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           <GitBranch size={14} aria-hidden="true" />分支自 {snapshot.parentConversation.title}
         </Link>}
       </div>
-      {snapshot.artifacts.length > 0 && !artifactOpen && <Button variant="ghost" aria-label="展开产物面板"
-        onClick={() => setPanel(id, { open: true, artifactId: panel?.artifactId ?? preferredArtifactId })}><PanelRightOpen size={17} />产物</Button>}
+      <div className="chat-heading-actions">
+        <Button className="conversation-export-button" variant="ghost" aria-label="导出 Markdown" disabled={!canExport} nativeButton={!canExport}
+          render={canExport ? <a href={`/api/conversations/${encodeURIComponent(id)}/export`} download /> : undefined}>
+          <Download size={16} aria-hidden="true" /><span>导出 Markdown</span>
+        </Button>
+        {snapshot.artifacts.length > 0 && !artifactOpen && <Button variant="ghost" aria-label="展开产物面板"
+          onClick={() => setPanel(id, { open: true, artifactId: panel?.artifactId ?? preferredArtifactId })}><PanelRightOpen size={17} />产物</Button>}
+      </div>
     </header>
     <div className="chat-viewport" role="region" aria-label="会话消息" ref={viewport} onScroll={(event) => {
       const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;

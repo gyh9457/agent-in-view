@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { and, asc, desc, eq, gt, lt, lte, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, lt, lte, isNotNull, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { UIMessage, UIMessageChunk } from "ai";
-import type { AttachmentPart, BranchInput, CompactionCheckpoint, CompactionEvent, ModelProfileMetadata, Run, RunStatus } from "./contracts";
+import type { AttachmentPart, BranchInput, CompactionCheckpoint, CompactionEvent, ConversationListItem, ModelProfileMetadata, Run, RunStatus } from "./contracts";
 import { createApprovalStore } from "./approval-store";
 import { createArtifactStore } from "./artifact-store";
 import { attachmentReference, createAttachmentStore } from "./attachment-store";
@@ -15,6 +15,16 @@ import { approvals, compactionCheckpoints, conversations, messages, runs, runEve
 
 function conversationTitle(text: string) {
   return Array.from(text).slice(0, 30).join("");
+}
+
+function messageSnippet(text: string, offset: number, query: string) {
+  const characters = Array.from(text);
+  const end = offset + Array.from(query).length;
+  const before = Array.from(characters.slice(0, offset).join("").replace(/\s+/g, " ").trimStart());
+  const after = Array.from(characters.slice(end).join("").replace(/\s+/g, " ").trimEnd());
+  const snippet = [...before.slice(-40), ...characters.slice(offset, end), ...after.slice(0, 40)]
+    .join("").replace(/\s+/g, " ").trim();
+  return (before.length > 40 ? "..." : "") + snippet + (after.length > 40 ? "..." : "");
 }
 
 export function createStore(sqlite: Database.Database) {
@@ -118,6 +128,32 @@ export function createStore(sqlite: Database.Database) {
     attachmentParts,
     list() {
       return db.select().from(conversations).orderBy(desc(conversations.updatedAt), desc(conversations.id)).all();
+    },
+    search(query: string): ConversationListItem[] {
+      const partText = sql`json_extract(part.value, '$.text')`;
+      const matchPosition = sql`instr(lower(${partText}), lower(${query}))`;
+      const titleMatches = sql<number>`instr(lower(${conversations.title}), lower(${query}))`;
+      const matches = db.select({
+        ...getTableColumns(conversations),
+        titleMatches,
+        messageMatch: sql<string | null>`CASE WHEN ${titleMatches} = 0 THEN (
+          SELECT json_array(${partText}, ${matchPosition})
+          FROM ${messages}, json_each(${messages.message}, '$.parts') AS part
+          WHERE ${messages.conversationId} = ${conversations}."id"
+            AND json_extract(${messages.message}, '$.role') IN ('user', 'assistant')
+            AND json_extract(part.value, '$.type') = 'text'
+            AND ${matchPosition} > 0
+          ORDER BY ${messages.position}, part.key
+          LIMIT 1
+        ) END`,
+      }).from(conversations).orderBy(desc(conversations.updatedAt), desc(conversations.id)).all();
+
+      return matches.flatMap<ConversationListItem>(({ titleMatches, messageMatch, ...conversation }) => {
+        if (titleMatches) return [{ ...conversation, matchSource: "title" }];
+        if (!messageMatch) return [];
+        const [text, position] = JSON.parse(messageMatch) as [string, number];
+        return [{ ...conversation, matchSource: "message", matchSnippet: messageSnippet(text, position - 1, query) }];
+      });
     },
     create(firstMessage: string, attachments: AttachmentPart[] = [], profile?: ModelProfileMetadata) {
       return db.transaction((tx) => {

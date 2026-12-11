@@ -110,7 +110,7 @@ test("rejects blank messages and invalid attachment references without creating 
     const reply = await create(messageRequest({ firstMessage: "", attachmentIds }));
     expect(reply.status).toBe(400);
   }
-  expect(await (await list()).json()).toEqual([]);
+  expect(await (await list(new Request("http://local"))).json()).toEqual([]);
 
   const { id, activeRunId } = await (await create(messageRequest({ firstMessage: "hello" }))).json();
   await readRun(id, activeRunId);

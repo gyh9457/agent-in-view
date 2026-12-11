@@ -19,6 +19,7 @@ export async function api<T>(path: string, method = "GET", body?: unknown, signa
 }
 
 export const conversationListKey = ["conversations"];
+export const conversationSearchKey = (query: string) => [...conversationListKey, query];
 export const libraryKey = ["library"];
 export const libraryQueryKey = (query: string) => ["library", query];
 export const conversationArtifactsKey = (id: string) => ["artifact", id];
