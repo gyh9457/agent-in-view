@@ -193,6 +193,19 @@ export function createFakeModel(modelId = "test-vision") {
               controller.enqueue({ ...finish, usage, finishReason: { unified: "tool-calls", raw: "tool-calls" } });
             } else if (text === "fail model request" && modelId !== "test-alternate" || retryCase && artifact?.status === "version_conflict") {
               controller.enqueue({ type: "error", error: new Error("Fixture model request failure") });
+            } else if (text === "stream reasoning") {
+              controller.enqueue({ type: "reasoning-start", id: "thought" });
+              await delay(700);
+              controller.enqueue({ type: "reasoning-delta", id: "thought", delta: "先检查已知条件。" });
+              await delay(700);
+              controller.enqueue({ type: "reasoning-delta", id: "thought", delta: "\n再比较候选方案。" });
+              await delay(1_600);
+              controller.enqueue({ type: "reasoning-end", id: "thought" });
+              await delay(300);
+              controller.enqueue({ type: "text-start", id: "reply" });
+              controller.enqueue({ type: "text-delta", id: "reply", delta: "推理完成后的答复。" });
+              controller.enqueue({ type: "text-end", id: "reply" });
+              controller.enqueue({ ...finish, usage });
             } else {
               controller.enqueue({ type: "text-start", id: "reply" });
               const slow = text.startsWith("slow");
