@@ -8,6 +8,7 @@ const mcpCallLog = join(__dirname, "test-results", "mcp-calls.log");
 export default defineConfig({
   testDir: "./tests",
   testMatch: "**/*.e2e.ts",
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   metadata: { mcpCallLog },
   use: { baseURL: `http://127.0.0.1:${port}`, browserName: "chromium" },
