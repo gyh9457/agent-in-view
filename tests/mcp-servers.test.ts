@@ -272,7 +272,9 @@ describe("MCP stdio operations", () => {
     });
     await expect(mcpClientManager.callTool("fixture", "fail_tool", { mode: "isError" })).resolves.toMatchObject({ isError: true });
     const result = await mcpClientManager.callTool("fixture", "echo_large");
-    expect(result.content).toMatchObject([{ type: "text", text: "x".repeat(20_000) }, { type: "image" }]);
+    expect(result.content).toEqual(expect.arrayContaining([
+      { type: "text", text: "x".repeat(20_000) }, expect.objectContaining({ type: "image" }),
+    ]));
     expect(childPids()).toHaveLength(1);
   });
 });

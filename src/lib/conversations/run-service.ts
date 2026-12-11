@@ -77,6 +77,11 @@ export class RunService {
         return;
       }
       const tracedModel = observeModelSteps(languageModel, (input) => startTrace(input).id, updateTrace);
+      const builtIns = conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } }));
+      const mcp = process.env.MCP_SERVERS?.trim()
+        ? await (await import("@/lib/mcp/run-tools")).discoverMcpRunTools(builtIns, abort.signal)
+        : undefined;
+      const toolDefinitions = mcp ? { ...builtIns, ...mcp.definitions } : builtIns;
       let steps = 0;
       let resumedAfterApproval = false;
       let pendingHistory = history;
@@ -89,7 +94,7 @@ export class RunService {
         const tools = new Map<string, number>();
         const result = streamText({
           model: tracedModel,
-          tools: conversationTools(this.store, run, (artifactId) => publish({ type: "data-artifact", data: { artifactId } })),
+          tools: toolDefinitions,
           system: prompt,
           messages: await convertToModelMessages(pendingHistory, {
             ignoreIncompleteToolCalls: true,
@@ -103,14 +108,18 @@ export class RunService {
           experimental_onToolCallStart: ({ toolCall: { toolCallId, toolName } }) => {
             tools.set(toolCallId, startTrace({ kind: "tool", toolCallId, toolName }).id);
           },
-          experimental_onToolCallFinish: ({ toolCall: { toolCallId }, success, durationMs, output }) => {
+          experimental_onToolCallFinish: ({ toolCall: { toolCallId, toolName }, success, durationMs, output }) => {
             const span = tools.get(toolCallId);
             if (span === undefined) return;
-            const conflict = success && typeof output === "object" && output !== null &&
-              "status" in output && output.status === "version_conflict";
+            const isMcp = mcp?.metadata.has(toolName);
+            const result = success && typeof output === "object" && output !== null && "status" in output ? output : null;
+            const toolError = result?.status === "version_conflict" ? "产物版本已变更。"
+              : isMcp && result?.status === "error" && "error" in result && typeof result.error === "string" ? result.error
+              : success ? null : "工具调用失败。";
+            const stopped = isMcp && !success && abort.signal.aborted;
             updateTrace(span, {
-              status: success && !conflict ? "completed" : "failed", durationMs: Math.round(durationMs),
-              error: conflict ? "产物版本已变更。" : success ? null : "工具调用失败。",
+              status: stopped ? "stopped" : toolError === null ? "completed" : "failed",
+              durationMs: Math.round(durationMs), error: stopped ? null : toolError,
             });
             tools.delete(toolCallId);
           },

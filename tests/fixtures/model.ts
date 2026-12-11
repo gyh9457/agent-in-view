@@ -87,6 +87,15 @@ export function createFakeModel(modelId = "test-vision") {
       const system = systemMessage?.role === "system" ? systemMessage.content : "";
       const isRetry = system.includes("这是用户发起的重试");
       const calls: { name: string; input: object }[] = [];
+      const mcpLookup = text.startsWith("mcp lookup ");
+      const mcpLarge = text === "mcp large";
+      const mcpFailure = text.startsWith("mcp fail ");
+      const mcpResult = data as { text?: string; error?: string } | null;
+      if (!lastTool && mcpLookup) {
+        calls.push({ name: "mcp__fixture__lookup_doc", input: { query: text.slice(11) } });
+      }
+      if (!lastTool && mcpLarge) calls.push({ name: "mcp__fixture__echo_large", input: {} });
+      if (!lastTool && mcpFailure) calls.push({ name: "mcp__fixture__fail_tool", input: { mode: text.slice(9) } });
       const inputTokens = (modelId === "test-alternate" ? 23 : 0) + prompt.reduce((total, message) => total + (
         message.role === "system" ? estimateTokens(message.content) :
           4 + message.content.reduce((sum, part) => {
@@ -178,6 +187,9 @@ export function createFakeModel(modelId = "test-vision") {
               const baseline = system.includes("<conversation_summary>")
                 ? "；模型收到 " + prompt.filter(({ role }) => role !== "system").length + " 条消息和历史摘要" : "";
               const response = deletion && artifact?.status ? "删除决断：" + artifact.status + baseline
+                : mcpLookup && mcpResult?.text ? "MCP result: " + mcpResult.text
+                : mcpLarge && mcpResult?.text ? `MCP result length: ${mcpResult.text.length}`
+                : mcpFailure && mcpResult ? "MCP error: " + (mcpResult.text ?? mcpResult.error)
                 : searching ? entries.map((entry) => "[" + entry.title + "](" + entry.url + ")").join("\n") || "没有相关条目"
                 : retryCase ? "已从已有产物继续"
                 : text.startsWith("update artifact ") && artifact?.version ? "已保存为 v" + artifact.version

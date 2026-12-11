@@ -7,11 +7,12 @@ const { MCP_FIXTURE_START_LOG, MCP_FIXTURE_CALL_LOG, MCP_FIXTURE_NOTE_LOG, MCP_F
 if (MCP_FIXTURE_START_LOG) appendFileSync(MCP_FIXTURE_START_LOG, `${process.pid}\n`);
 
 const emptyInput = { type: "object", properties: {} };
+const lookupNames = process.env.MCP_FIXTURE_LOOKUP_NAMES ? JSON.parse(process.env.MCP_FIXTURE_LOOKUP_NAMES) : ["lookup_doc"];
 const tools = [
-  {
-    name: "lookup_doc", description: "Look up a fixture document.", annotations: { readOnlyHint: true },
+  ...lookupNames.map((name) => ({
+    name, description: "Look up a fixture document.", annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: { query: { type: "string" } } },
-  },
+  })),
   {
     name: "write_note", description: "Record a fixture note.",
     inputSchema: { type: "object", properties: { text: { type: "string" } } },
@@ -43,14 +44,21 @@ server.setRequestHandler(ListToolsRequestSchema, async (_, { signal }) => {
 server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
   if (MCP_FIXTURE_CALL_LOG) appendFileSync(MCP_FIXTURE_CALL_LOG, `${params.name}\n`);
   const args = params.arguments ?? {};
+  if (lookupNames.includes(params.name)) return { content: [text(`Fixture document: ${args.query ?? "default"}`)] };
   switch (params.name) {
-    case "lookup_doc":
-      return { content: [text(`Fixture document: ${args.query ?? "default"}`)] };
     case "write_note":
       if (MCP_FIXTURE_NOTE_LOG) appendFileSync(MCP_FIXTURE_NOTE_LOG, `${JSON.stringify(args)}\n`);
       return { content: [text(`Fixture note ${++notes} recorded.`)] };
     case "echo_large":
-      return { content: [text("x".repeat(20_000)), { type: "image", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", mimeType: "image/gif" }] };
+      return {
+        content: [
+          { type: "image", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", mimeType: "image/gif" },
+          { type: "resource", resource: { uri: "fixture://text", text: "Fixture text resource." } },
+          { type: "resource", resource: { uri: "fixture://binary", blob: "Zml4dHVyZSBiaW5hcnk=", mimeType: "application/octet-stream" } },
+          { type: "resource_link", uri: "fixture://link", name: "Linked resource" },
+          text("x".repeat(20_000)),
+        ],
+      };
     case "fail_tool":
       if (args.mode === "timeout") return waitForCancellation(signal);
       if (args.mode === "isError") return { isError: true, content: [text("Fixture soft failure.")] };

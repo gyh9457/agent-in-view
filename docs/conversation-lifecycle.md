@@ -10,6 +10,10 @@ AI SDK 输出作为原生 `UIMessage` chunk 落入 `run_events`，事件以 `(ru
 
 `POST /api/conversations/[id]/stop` 需要指定 `runId`。停止、模型失败和工具失败都保留当时已有的消息和产物。显式重试开启新的轮次，通过 `retryOfRunId` 关联前一轮。模型可继续使用会话中已保存的结果。服务进程退出会终止进程内执行，重启后会将遗留轮次标为失败，并恢复已持久化的事件前缀。
 
+配置 `MCP_SERVERS` 后，轮次并行发现已启用服务的工具，并将可用工具以 `mcp__<serverId>__<toolName>` 加入模型工具集。发现失败仅跳过该服务。目录配置无效时，服务端记录错误，轮次继续使用内置工具，MCP 服务状态接口返回 `503`。只有配置为免审批的工具会直接执行。目录刷新后，来自旧目录的调用返回服务不可用。
+
+MCP 工具输出以结构化结果写入 `run_events`。服务端合并文本和文本资源，将图片等非文本内容替换为元信息占位，并将文本连同截断提示限制在 16,000 个字符内。工具返回错误或调用超时时，执行轨迹记录工具失败及耗时，模型收到结构化错误并可继续同一轮次。用户停止会取消正在执行的调用，并将轮次结算为 `stopped`。
+
 ## 模型目录与切换
 
 `GET /api/models` 返回 `{ models, defaultModelId }`。条目仅包含 `id`、`label`、`contextWindow` 和 `supportsVision`。服务端从 `OPENAI_MODELS` 指向的 JSON 数组或本地文件读取多模型配置。未配置目录时，从原有 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL` 合成单项。凭据和地址只用于服务端模型客户端。无可用配置时创建轮次返回配置提示。

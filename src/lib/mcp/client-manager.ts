@@ -244,10 +244,23 @@ class McpClientManager {
     return this.discover(this.entry(serverId));
   }
 
-  async callTool(serverId: string, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
+  async discoverForRun(signal: AbortSignal) {
+    await waitWithSignal(this.lifecycle, signal);
+    signal.throwIfAborted();
+    const enabled = [...this.catalog().values()].filter(({ config }) => config.enabled);
+    return waitWithSignal(Promise.all(enabled.map(async (entry) => ({
+      server: entry.config,
+      tools: entry.error === null && entry.tools !== null ? entry.tools : await this.discover(entry).catch(() => []),
+    }))), signal);
+  }
+
+  async callTool(server: string | McpServerConfig, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
     if (signal) await waitWithSignal(this.lifecycle, signal).catch(() => { throw new McpClientError("cancelled"); });
     else await this.lifecycle;
-    return this.request(this.entry(serverId), "call", (client, options) =>
+    const entry = this.entry(typeof server === "string" ? server : server.id);
+    // A discovered tool's approval policy belongs to the catalog that exposed it.
+    if (typeof server !== "string" && entry.config !== server) throw new McpClientError("unavailable");
+    return this.request(entry, "call", (client, options) =>
       client.callTool({ name, arguments: args }, undefined, options), signal);
   }
 
