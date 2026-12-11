@@ -3,7 +3,7 @@
 import { useChat } from "@ai-sdk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateId, type UIMessage } from "ai";
-import { ArrowDown, Download, GitBranch, PanelRightOpen } from "lucide-react";
+import { ArrowDown, Download, GitBranch, LoaderCircle, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +25,7 @@ import { ConversationTransport } from "./chat-transport";
 import { useModelCatalog } from "./model-picker";
 import { RunTrace } from "./run-trace";
 import { McpStatusPanel, useMcpServers } from "./mcp-status-panel";
+import { shouldShowAssistantWaiting } from "./ttft-state";
 
 const emptyApprovals: Approval[] = [];
 
@@ -97,6 +98,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const client = useQueryClient();
   const router = useRouter();
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  const sendingRef = useRef(false);
   const catalog = useModelCatalog();
   const mcpServers = useMcpServers();
   const mcpServerNames = useMemo(
@@ -280,7 +282,8 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     if (runId) await api("/api/conversations/" + id + "/stop", "POST", { runId });
   } });
   const retry = useMutation({
-    mutationFn: () => api("/api/conversations/" + id + "/retry", "POST", { modelId: model?.id }),
+    mutationFn: ({ modelId }: { modelId?: string; previousMessageId?: string }) =>
+      api("/api/conversations/" + id + "/retry", "POST", { modelId }),
     onSuccess: async () => {
       clearError();
       await resumeStream();
@@ -288,6 +291,19 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     },
   });
   const busy = opening || status === "submitted" || status === "streaming" || retry.isPending;
+  const lastMessage = messages.at(-1);
+  // The previous reply remains in the transcript while the retry connects.
+  const currentMessage = retry.isPending && lastMessage?.id === retry.variables?.previousMessageId
+    ? undefined : lastMessage;
+  const waitingForVisiblePart = shouldShowAssistantWaiting(status, retry.isPending, currentMessage);
+  const [visibleReplyId, setVisibleReplyId] = useState<string | null>(null);
+  if (status === "streaming" && currentMessage?.role === "assistant" && !waitingForVisiblePart && currentMessage.id !== visibleReplyId) {
+    setVisibleReplyId(currentMessage.id);
+  }
+  // An empty reasoning part can end before the first text delta arrives.
+  const showAssistantWaiting = waitingForVisiblePart && (status === "submitted" || currentMessage?.id !== visibleReplyId);
+  const pendingMessageId = showAssistantWaiting && currentMessage?.role === "assistant" && !savedMessageIds.has(currentMessage.id)
+    ? currentMessage.id : undefined;
   const traceByRun = useMemo(() => {
     const map = new Map((snapshot.runTraces ?? []).map((trace) => [trace.runId, trace]));
     for (const message of messages) {
@@ -315,20 +331,26 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     setShowScroll(false);
   }
 
-  function send({ text, attachments, onAccepted }: ComposerSubmission) {
-    const messageId = generateId();
-    const parts: UIMessage["parts"] = text ? [{ type: "text", text }] : [];
-    for (const attachment of attachments) parts.push({ type: "data-attachment", data: attachment });
+  async function send({ text, attachments, onAccepted }: ComposerSubmission) {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    let messageId: string | undefined;
     let accepted = false;
-    transport.expectAcceptance(messageId, () => {
-      accepted = true;
-      onAccepted();
-    });
-    setLiveCompaction(undefined);
-    scrollToBottom();
-    void sendMessage({ id: messageId, parts }, { body: { modelId: model?.id } }).finally(() => {
-      if (!accepted) setMessages((messages) => messages.filter(({ id }) => id !== messageId));
-    });
+    try {
+      messageId = generateId();
+      const parts: UIMessage["parts"] = text ? [{ type: "text", text }] : [];
+      for (const attachment of attachments) parts.push({ type: "data-attachment", data: attachment });
+      transport.expectAcceptance(messageId, () => {
+        accepted = true;
+        onAccepted();
+      });
+      setLiveCompaction(undefined);
+      scrollToBottom();
+      await sendMessage({ id: messageId, parts }, { body: { modelId: model?.id } });
+    } finally {
+      sendingRef.current = false;
+      if (messageId && !accepted) setMessages((messages) => messages.filter(({ id }) => id !== messageId));
+    }
   }
 
   const canExport = snapshot.messages.length > 0;
@@ -357,7 +379,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
       setShowScroll(!atBottom.current);
     }}>
       <div className="chat-messages" ref={messagesContent}>
-        {messages.map((message, index) => (
+        {messages.map((message, index) => message.id === pendingMessageId ? null : (
           <ConversationMessage
             key={message.id}
             conversationId={id}
@@ -383,14 +405,20 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         ))}
         {(() => {
           const superseded = new Set([...traceByRun.values()].map(({ retryOfRunId }) => retryOfRunId).filter((runId): runId is string => Boolean(runId)));
-          const tailRunId = snapshot.activeRun?.id ?? snapshot.lastRun?.id;
-          const orphan = tailRunId && !messageIds.has(tailRunId) && !superseded.has(tailRunId) ? traceByRun.get(tailRunId) : undefined;
+          const tailRunId = pendingMessageId ?? snapshot.activeRun?.id ?? snapshot.lastRun?.id;
+          const orphan = tailRunId && (tailRunId === pendingMessageId || !messageIds.has(tailRunId)) && !superseded.has(tailRunId)
+            ? traceByRun.get(tailRunId) : undefined;
           return orphan ? <RunTrace key={orphan.runId} conversationId={id} summary={orphan} /> : null;
         })()}
+        {showAssistantWaiting && <div className="assistant-waiting" role="status">
+          <LoaderCircle className="motion-safe:animate-spin" size={16} aria-hidden="true" />
+          <span>正在思考…</span>
+        </div>}
         {!busy && (error || snapshot.lastRun?.error || retry.error || stop.error) &&
           <p role="alert">{error?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message}</p>}
         {!busy && (snapshot.lastRun?.status === "failed" || snapshot.lastRun?.status === "stopped") &&
-          <Button disabled={modelBlocked || Boolean(snapshot.activeRun)} onClick={() => retry.mutate()}>重试</Button>}
+          <Button disabled={modelBlocked || Boolean(snapshot.activeRun)}
+            onClick={() => retry.mutate({ modelId: model?.id, previousMessageId: lastMessage?.id })}>重试</Button>}
         {!busy && error && <Button onClick={async () => {
           clearError();
           const latest = await client.fetchQuery({
