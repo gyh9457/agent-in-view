@@ -21,8 +21,8 @@ type ModelPickerProps = {
 };
 
 function VisionCapability({ supported }: { supported: boolean }) {
-  return supported ? <span className="model-capability" aria-label="支持图片"><ImageIcon size={13} aria-hidden /><span>支持图片</span></span>
-    : <span className="model-capability" aria-label="仅文本"><ImageOff size={13} aria-hidden /><span>仅文本</span></span>;
+  return supported ? <span className="model-capability"><ImageIcon size={13} aria-hidden /><span>支持图片</span></span>
+    : <span className="model-capability"><ImageOff size={13} aria-hidden /><span>仅文本</span></span>;
 }
 
 export function ModelPicker({ models, modelId, model, unavailable, disabled, onChange }: ModelPickerProps) {

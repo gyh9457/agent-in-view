@@ -24,6 +24,7 @@
 - `src/app/` 提供首页、`/c/[conversationId]`、`/library` 和对应 API。
 - `src/components/conversations/` 组装侧栏、流式对话、产物面板、审批和资料库，`src/components/ui/` 存放 Base UI 原语。
 - `src/lib/conversations/` 定义合约、Drizzle schema、SQLite 仓储、模型边界、工具和流协议。
+- `src/lib/mcp/` 管理本地 **MCP 服务** 的静态配置解析、`stdio` 客户端生命周期、工具命名空间桥接与客户端安全展示辅助。
 - `tests/` 包含 Vitest HTTP 合约、定向 SQLite 事务测试、Playwright 和确定性模型。
 
 ## 开发与 Git
