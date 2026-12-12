@@ -1,5 +1,5 @@
 import { conversationQuery, createConversation } from "@/lib/conversations/contracts";
-import { handle, readBody, RequestError } from "@/lib/conversations/http";
+import { handle, handleMutation, readBody, RequestError } from "@/lib/conversations/http";
 import { getModel } from "@/lib/conversations/model";
 import { resolveModelProfile } from "@/lib/conversations/model-profiles";
 import { getService } from "@/lib/conversations/runtime";
@@ -13,7 +13,7 @@ export function GET(request: Request) {
 }
 
 export function POST(request: Request) {
-  return handle(async () => {
+  return handleMutation(request, async () => {
     const { firstMessage, attachmentIds, modelId } = await readBody(request, createConversation);
     const service = getService();
     const attachments = service.store.attachmentParts(attachmentIds);

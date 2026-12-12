@@ -1,8 +1,8 @@
-import { handle, RequestError } from "@/lib/conversations/http";
+import { handleMutation, RequestError } from "@/lib/conversations/http";
 import { getStore } from "@/lib/conversations/runtime";
 
 export function POST(request: Request) {
-  return handle(async () => {
+  return handleMutation(request, async () => {
     const form = await request.formData().catch(() => null);
     const files = form?.getAll("file");
     const hasExtraFile = form && Array.from(form.entries()).some(([name, value]) => name !== "file" && value instanceof File);

@@ -11,6 +11,7 @@ export function GET(_request: Request, { params }: { params: Promise<{ id: strin
     return new Response(bytes, {
       headers: {
         "Content-Type": attachment.kind === "image" ? attachment.mediaType : "text/plain; charset=utf-8",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, max-age=31536000, immutable",
       },
