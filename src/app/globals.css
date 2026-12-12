@@ -679,6 +679,15 @@ input:focus {
   white-space: nowrap;
 }
 
+.connection-status {
+  padding: 0.4rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
 .chat-viewport {
   flex: 1;
   overflow-y: auto;

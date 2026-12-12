@@ -6,6 +6,7 @@ afterEach(() => vi.unstubAllEnvs());
 test("pauses a deletion with its target, resumes the same run, and retains the decision", async () => {
   vi.stubEnv("AGENT_IN_VIEW_DB", ":memory:");
   vi.stubEnv("AGENT_IN_VIEW_TEST_MODEL", "1");
+  vi.stubEnv("AGENT_IN_VIEW_SSE_HEARTBEAT_MS", "10");
   const list = await import("@/app/api/conversations/route");
   const detail = await import("@/app/api/conversations/[id]/route");
   const stream = await import("@/app/api/conversations/[id]/stream/route");
@@ -36,6 +37,23 @@ test("pauses a deletion with its target, resumes the same run, and retains the d
     expect((await deletion.recover()).activeRun?.status).toBe("awaiting_approval");
   });
   const pending = await deletion.recover();
+  const { getStore } = await import("@/lib/conversations/runtime");
+  const persisted = getStore().events(deletion.runId, 0);
+  const subscribe = (signal?: AbortSignal) => stream.GET(new Request(
+    `http://local?runId=${deletion.runId}&afterSeq=${pending.lastSeq}`, { signal },
+  ), { params: Promise.resolve({ id: deletion.id }) });
+  const reader = (await subscribe(AbortSignal.timeout(500))).body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    expect((await reader.read()).value).toMatch(/^data: \{"type":"data-heartbeat","data":\{"ts":\d+\}\}\n\n$/);
+  } finally {
+    await reader.cancel();
+  }
+  expect(getStore().events(deletion.runId, 0)).toEqual(persisted);
+  expect((await deletion.recover()).lastSeq).toBe(pending.lastSeq);
+  const abort = new AbortController();
+  const abortedWire = (await subscribe(abort.signal)).text();
+  abort.abort();
+  expect(await abortedWire).toBe("data: [DONE]\n\n");
   expect(pending.approvals[0]).toMatchObject({
     kind: "tool_action", status: "pending", libraryItemId, libraryItemTitle: "计划",
   });
@@ -47,8 +65,12 @@ test("pauses a deletion with its target, resumes the same run, and retains the d
   expect((await decide(deletion.id, deletionId, {
     ...decision, idempotencyKey: "delete-with-version", version, contentHash,
   })).status).toBe(400);
-  const wire = await (await deletion.resume()).text();
+  const wire = await (await subscribe()).text();
   expect(wire).toContain("删除决断：approved");
+  const resumedEvents = wire.split("\n\n").filter((frame) => frame.includes('"type":"data-run-event"'))
+    .map((frame) => JSON.parse(frame.slice(6)).data.seq);
+  expect(resumedEvents).toEqual(getStore().events(deletion.runId, pending.lastSeq).map(({ seq }) => seq));
+  expect(resumedEvents[0]).toBe(pending.lastSeq + 1);
   const finished = await deletion.recover();
   expect(finished.lastRun?.id).toBe(deletion.runId);
   expect(finished.approvals[0].status).toBe("approved");
