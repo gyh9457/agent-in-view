@@ -3,7 +3,7 @@
 import { useChat } from "@ai-sdk/react";
 import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateId, type UIMessage } from "ai";
-import { ArrowDown, Download, GitBranch, LoaderCircle, PanelRightOpen } from "lucide-react";
+import { ArrowDown, Download, GitBranch, LoaderCircle, PanelRightOpen, Send, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -29,8 +29,20 @@ import { McpStatusPanel, useMcpServers } from "./mcp-status-panel";
 import { shouldShowAssistantWaiting } from "./ttft-state";
 import { ConversationConflictContext, ConversationDeletedContext } from "./sync-context";
 import { broadcastTabSync, subscribeTabSync } from "./tab-sync";
+import {
+  pauseReasonForRunStatus, queuedMessagePreview, shouldAutoSendQueued,
+  type QueuedMessage, type QueuePauseReason,
+} from "./message-queue";
+import {
+  collectPendingApprovals, collectToolStatuses, detectLiveAnnouncement,
+  type ConversationLiveState,
+} from "./live-announcements";
+import {
+  classifyKeyboardTarget, hasOpenDialogOrPopup, isEscapeStopShortcut,
+} from "./keyboard-shortcuts";
 
 const emptyApprovals: Approval[] = [];
+const emptyQueuedMessages: QueuedMessage[] = [];
 const localRuns = new Map<string, string>();
 
 function runStarted(conversationId: string, runId?: string | null) {
@@ -185,6 +197,15 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const sync = useRef({ controller: new AbortController(), pending: false, running: false, submitting: false });
   const [recovering, setRecovering] = useState(false);
   const [liveCompaction, setLiveCompaction] = useState<{ runId?: string; event: CompactionEvent }>();
+  const [explicitQueuePause, setExplicitQueuePause] = useState<QueuePauseReason>(null);
+  const [queueBaselineRunId, setQueueBaselineRunId] = useState<string | undefined>(() => snapshot.lastRun?.id);
+  const liveRegionRef = useRef<HTMLDivElement>(null);
+  const announce = useCallback((message: string) => {
+    if (liveRegionRef.current) liveRegionRef.current.textContent = message;
+  }, []);
+  const queuedMessages = useWorkbench((state) => state.queuedMessages[id]) ?? emptyQueuedMessages;
+  const enqueueMessage = useWorkbench((state) => state.enqueueMessage);
+  const removeQueuedMessage = useWorkbench((state) => state.removeQueuedMessage);
   const initialSnapshot = useRef(snapshot);
   const compact = useCompactLayout();
   const panel = useWorkbench((state) => state.panels[id]);
@@ -251,8 +272,15 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     id,
     messages: history,
     transport,
-    onError: (error) => { if (error instanceof ChatSendConflict) sendConflict.current = true; },
+    onError: (error) => {
+      if (error instanceof ChatSendConflict) sendConflict.current = true;
+      else if (useWorkbench.getState().queuedMessages[id]?.length) setExplicitQueuePause("failed");
+    },
     onFinish: ({ isAbort, isError }) => {
+      if (useWorkbench.getState().queuedMessages[id]?.length) {
+        if (isAbort) setExplicitQueuePause("stopped");
+        else if (isError && !sendConflict.current) setExplicitQueuePause("failed");
+      }
       if (!isAbort && !(isError && sendConflict.current)) refresh();
     },
     onData: (part) => {
@@ -318,16 +346,22 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     return () => observer.disconnect();
   }, []);
 
-  const stop = useMutation({ mutationFn: async () => {
-    const runId = transport.activeRunId ?? snapshot.activeRun?.id;
-    if (runId) await api("/api/conversations/" + id + "/stop", "POST", { runId });
-    return runId;
-  }, onSuccess: (runId) => {
-    if (runId) {
-      runFinished(id, runId);
-      refresh();
-    }
-  } });
+  const stop = useMutation({
+    onMutate: () => {
+      if (useWorkbench.getState().queuedMessages[id]?.length) setExplicitQueuePause("stopped");
+    },
+    mutationFn: async () => {
+      const runId = transport.activeRunId ?? snapshot.activeRun?.id;
+      if (runId) await api("/api/conversations/" + id + "/stop", "POST", { runId });
+      return runId;
+    },
+    onSuccess: (runId) => {
+      if (runId) {
+        runFinished(id, runId);
+        refresh();
+      }
+    },
+  });
   const drainSync = useCallback(async () => {
     const state = sync.current;
     const { signal } = state.controller;
@@ -478,13 +512,16 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const compactionNotice = compaction?.status === "started" && busy ? "正在压缩上下文"
     : compaction?.status === "failed" ? compaction.reason : null;
 
-  function scrollToBottom() {
+  const scrollToBottom = useCallback(() => {
     atBottom.current = true;
     if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
     setShowScroll(false);
-  }
+  }, []);
 
-  async function send({ text, attachments, onAccepted }: ComposerSubmission) {
+  const send = useCallback(async (
+    { text, attachments, onAccepted }: ComposerSubmission,
+    options?: { fromQueue?: boolean },
+  ) => {
     if (sendingRef.current || sync.current.running) return;
     sendingRef.current = true;
     sendConflict.current = false;
@@ -512,17 +549,113 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
       if (!state.controller.signal.aborted) {
         if (sendConflict.current) {
           sendConflict.current = false;
-          useWorkbench.getState().persistComposerDraft(conversationDraftKey(id));
+          if (!options?.fromQueue) useWorkbench.getState().persistComposerDraft(conversationDraftKey(id));
           alignAfterConflict();
-        } else void drainSync();
+        } else {
+          if (!accepted && options?.fromQueue) setExplicitQueuePause("failed");
+          void drainSync();
+        }
       }
     }
-  }
+  }, [alignAfterConflict, drainSync, id, model?.id, scrollToBottom, sendMessage, setMessages, transport]);
+
+  const queueSubmission = useCallback(({ text, attachments, onAccepted }: ComposerSubmission) => {
+    enqueueMessage(id, { id: generateId(), text, attachments });
+    setExplicitQueuePause(null);
+    setQueueBaselineRunId(snapshot.lastRun?.id);
+    onAccepted();
+    announce("消息已加入发送队列");
+  }, [announce, enqueueMessage, id, snapshot.lastRun?.id]);
+
+  const sendQueuedItem = useCallback((item: QueuedMessage) => {
+    setExplicitQueuePause(null);
+    setQueueBaselineRunId(snapshot.lastRun?.id);
+    void send({
+      text: item.text,
+      attachments: item.attachments,
+      onAccepted: () => removeQueuedMessage(id, item.id),
+    }, { fromQueue: true });
+  }, [id, removeQueuedMessage, send, snapshot.lastRun?.id]);
+
+  const cancelQueuedItem = useCallback((itemId: string) => {
+    removeQueuedMessage(id, itemId);
+    if ((useWorkbench.getState().queuedMessages[id]?.length ?? 0) === 0) setExplicitQueuePause(null);
+    announce("已取消排队消息");
+  }, [announce, id, removeQueuedMessage]);
 
   const canExport = snapshot.messages.length > 0;
   const chatError = error instanceof ChatSendConflict ? undefined : error;
+  const runActive = busy || Boolean(snapshot.activeRun);
+  const hasPendingToolApproval = snapshot.approvals.some(({ kind, status }) => kind === "tool_action" && status === "pending");
+  const derivedQueuePause = !snapshot.activeRun && queuedMessages.length > 0 && snapshot.lastRun?.id !== queueBaselineRunId
+    ? pauseReasonForRunStatus(snapshot.lastRun?.status)
+    : null;
+  const queuePauseReason = explicitQueuePause ?? derivedQueuePause;
+
+  useEffect(() => {
+    const next = queuedMessages[0];
+    if (!next) return;
+    if (!shouldAutoSendQueued({
+      queueLength: queuedMessages.length,
+      pauseReason: queuePauseReason,
+      status,
+      isRetrying: retry.isPending,
+      isStopping: stop.isPending,
+      recovering,
+      modelBlocked,
+      hasActiveRun: Boolean(snapshot.activeRun),
+      hasPendingToolApproval,
+      hasError: Boolean(chatError),
+      isSending: sendingRef.current,
+      isSyncing: sync.current.running,
+    })) return;
+    sendQueuedItem(next);
+  }, [
+    chatError, hasPendingToolApproval, modelBlocked, queuePauseReason, queuedMessages,
+    recovering, retry.isPending, sendQueuedItem, snapshot.activeRun, status, stop.isPending,
+  ]);
+
+  const stopMutate = stop.mutate;
+  const canStopWithEscape = runActive && !stop.isPending;
+  useEffect(() => {
+    if (!canStopWithEscape) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isEscapeStopShortcut(event, {
+        canStop: canStopWithEscape,
+        hasOpenOverlay: hasOpenDialogOrPopup(),
+        isEditingMessage: Boolean(editingMessageId),
+        targetRole: classifyKeyboardTarget(event.target, composerInput.current),
+      })) return;
+      event.preventDefault();
+      stopMutate();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canStopWithEscape, editingMessageId, stopMutate]);
+
+  const liveErrorMessage = !busy
+    ? (chatError?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message)
+    : undefined;
+  const liveStateRef = useRef<ConversationLiveState | null>(null);
+  useEffect(() => {
+    const current: ConversationLiveState = {
+      busy,
+      lastRunId: snapshot.lastRun?.id,
+      lastRunStatus: snapshot.lastRun?.status,
+      errorMessage: liveErrorMessage,
+      tools: collectToolStatuses(messages, mcpServerNames),
+      pendingApprovalIds: collectPendingApprovals(snapshot.approvals),
+    };
+    const previous = liveStateRef.current;
+    liveStateRef.current = current;
+    if (!previous) return;
+    const announcement = detectLiveAnnouncement(previous, current);
+    if (announcement) announce(announcement);
+  }, [announce, busy, liveErrorMessage, mcpServerNames, messages, snapshot.approvals, snapshot.lastRun?.id, snapshot.lastRun?.status]);
+
   return <ConversationConflictContext.Provider value={alignAfterConflict}><Group className="chat-layout" orientation="horizontal">
     <Panel id="conversation" minSize={compact ? 0 : "20rem"}><main className="conversation-chat">
+    <div ref={liveRegionRef} className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-live-region="conversation" />
     <header className="chat-heading">
       <div className="chat-heading-title">
         <h1>{snapshot.conversation.title}</h1>
@@ -598,11 +731,66 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer inputRef={composerInput} draftKey={conversationDraftKey(id)} busy={busy} blocked={recovering || modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
+      {queuedMessages.length > 0 && (
+        <section className="queued-messages" aria-label="待发送队列">
+          <div className="queued-messages-header">
+            <span>待发送队列（{queuedMessages.length}）</span>
+            <span className="queued-messages-status">
+              {queuePauseReason === "stopped"
+                ? "当前回复已停止，排队消息已暂停"
+                : queuePauseReason === "failed"
+                  ? "上一轮出错，排队消息已暂停"
+                  : "当前回复结束后自动发送"}
+            </span>
+          </div>
+          <ul className="queued-messages-list">
+            {queuedMessages.map((item, index) => (
+              <li key={item.id} className="queued-message-item">
+                <span className="queued-message-text">
+                  {queuedMessagePreview(item)}
+                  {item.attachments.length > 0 && item.text.trim() && (
+                    <span className="queued-message-meta"> · {item.attachments.length} 个附件</span>
+                  )}
+                </span>
+                <div className="queued-message-actions">
+                  {!runActive && queuePauseReason && index === 0 && (
+                    <Button
+                      variant="ghost"
+                      disabled={recovering || modelBlocked}
+                      onClick={() => sendQueuedItem(item)}
+                      aria-label="立即发送排队消息"
+                    >
+                      <Send size={14} aria-hidden="true" />立即发送
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    onClick={() => cancelQueuedItem(item.id)}
+                    aria-label="取消排队消息"
+                  >
+                    <X size={14} aria-hidden="true" />取消
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <Composer
+        inputRef={composerInput}
+        draftKey={conversationDraftKey(id)}
+        busy={busy}
+        blocked={recovering || modelBlocked || Boolean(snapshot.activeRun)}
+        send={send}
+        queue={queueSubmission}
+        queueActive={runActive}
+        queueDisabled={recovering || modelBlocked}
+        stop={() => stop.mutate()}
         modelPicker={{
           models: catalog.data?.models ?? [], modelId, model, unavailable: modelUnavailable, onChange: switchModel.mutate,
           disabled: busy || recovering || Boolean(snapshot.activeRun) || switchModel.isPending,
-        }} />
+        }}
+      />
       {modelUnavailable && <p className="composer-model-warning" role="alert">此会话的模型已不可用，请切换到可用模型后发送或重试。</p>}
       {(switchModel.error || catalog.error) && <p role="alert">{(switchModel.error ?? catalog.error)?.message}</p>}
       {!busy && configurationHint && <p role="status">{configurationHint}</p>}
