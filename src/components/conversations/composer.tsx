@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, type FormEvent, type ComponentProps, type Ref } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, ListPlus, Square } from "lucide-react";
 import { maxMessageLength, type AttachmentReference } from "@/lib/conversations/contracts";
 import { Button } from "@/components/ui/button";
 import { ModelPicker } from "./model-picker";
@@ -10,9 +10,12 @@ import { attachmentSubmission, useAttachmentDraft, useWorkbench } from "./ui-sta
 
 export type ComposerSubmission = { text: string; attachments: AttachmentReference[]; onAccepted: () => void };
 
-export function Composer({ draftKey, send, busy, stop, modelPicker, blocked, inputRef }: {
+export function Composer({ draftKey, send, queue, queueActive, queueDisabled, busy, stop, modelPicker, blocked, inputRef }: {
   draftKey: string;
   send: (submission: ComposerSubmission) => void;
+  queue?: (submission: ComposerSubmission) => void;
+  queueActive?: boolean;
+  queueDisabled?: boolean;
   busy: boolean;
   stop?: () => void;
   modelPicker: ComponentProps<typeof ModelPicker>;
@@ -24,12 +27,18 @@ export function Composer({ draftKey, send, busy, stop, modelPicker, blocked, inp
   const { attachments } = useAttachmentDraft(draftKey);
   const composing = useRef(false);
   const { readyAttachments, canSubmit: canSend } = attachmentSubmission(value, attachments);
+  const inQueueMode = Boolean(queue && queueActive);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || blocked || composing.current || !canSend) return;
+    if (composing.current || !canSend) return;
+    if (inQueueMode) {
+      if (queueDisabled) return;
+    } else if (busy || blocked) {
+      return;
+    }
     const submittedKeys = new Set(readyAttachments.map(({ key }) => key));
-    send({
+    const submission: ComposerSubmission = {
       text: value.trim(),
       attachments: readyAttachments.map(({ attachment }) => attachment),
       onAccepted: () => {
@@ -39,19 +48,23 @@ export function Composer({ draftKey, send, busy, stop, modelPicker, blocked, inp
           attachments: current.attachments.filter(({ key }) => !submittedKeys.has(key)),
         }));
       },
-    });
+    };
+    if (inQueueMode) queue?.(submission);
+    else send(submission);
   }
 
   return <form className="composer" onSubmit={submit}>
     <AttachmentInput draftKey={draftKey} actions={<>
       <ModelPicker {...modelPicker} />
-      {busy && stop ? <Button type="button" onClick={stop}><Square size={15} />停止</Button>
-        : <Button type="submit" variant="primary" disabled={busy || blocked || !canSend}><ArrowUp size={15} />发送</Button>}
+      {busy && stop && <Button type="button" onClick={stop}><Square size={15} />停止</Button>}
+      {inQueueMode
+        ? <Button type="submit" variant="primary" disabled={queueDisabled || !canSend}><ListPlus size={15} />排队发送</Button>
+        : !(busy && stop) && <Button type="submit" variant="primary" disabled={busy || blocked || !canSend}><ArrowUp size={15} />发送</Button>}
     </>}>
       <textarea
         ref={inputRef}
         aria-label="输入消息"
-        placeholder="你想一起做些什么？"
+        placeholder={inQueueMode ? "输入下一条指令，将在当前回复结束后自动发送…" : "你想一起做些什么？"}
         value={value}
         maxLength={maxMessageLength}
         onChange={(event) => setValue(draftKey, event.target.value)}

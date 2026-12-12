@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { hasMessageContent, type AttachmentReference } from "@/lib/conversations/contracts";
 import { appendArtifactQuote, type ArtifactQuote } from "./artifact-quote";
 import { createDraftStorage } from "./draft-storage";
+import type { QueuedMessage } from "./message-queue";
 
 export type EditDraft = { title: string; content: string; baseVersion: number };
 export type DraftAttachment = { key: string; filename: string } & (
@@ -42,6 +43,10 @@ type WorkbenchState = {
   quoteArtifact: (conversationId: string, quote: ArtifactQuote) => boolean;
   attachmentDrafts: Record<string, AttachmentDraft | undefined>;
   updateAttachmentDraft: (key: string, update: (draft: AttachmentDraft) => AttachmentDraft) => void;
+  queuedMessages: Record<string, QueuedMessage[] | undefined>;
+  enqueueMessage: (conversationId: string, message: QueuedMessage) => void;
+  removeQueuedMessage: (conversationId: string, messageId: string) => void;
+  clearQueuedMessages: (conversationId: string) => void;
   forget: (conversationId: string, artifactIds: string[]) => void;
 };
 
@@ -130,6 +135,28 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     });
     persistence.save({ kind: "attachments", key, value: draft });
   },
+  queuedMessages: {},
+  enqueueMessage: (conversationId, message) => set((state) => ({
+    queuedMessages: {
+      ...state.queuedMessages,
+      [conversationId]: [...(state.queuedMessages[conversationId] ?? []), message],
+    },
+  })),
+  removeQueuedMessage: (conversationId, messageId) => set((state) => {
+    const current = state.queuedMessages[conversationId];
+    if (!current) return state;
+    const next = current.filter(({ id }) => id !== messageId);
+    const queuedMessages = { ...state.queuedMessages };
+    if (next.length) queuedMessages[conversationId] = next;
+    else delete queuedMessages[conversationId];
+    return { queuedMessages };
+  }),
+  clearQueuedMessages: (conversationId) => set((state) => {
+    if (!state.queuedMessages[conversationId]) return state;
+    const queuedMessages = { ...state.queuedMessages };
+    delete queuedMessages[conversationId];
+    return { queuedMessages };
+  }),
   forget: (id, artifactIds) => {
     get().hydrateDrafts();
     set((state) => {
@@ -137,10 +164,12 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       const drafts = { ...state.drafts };
       const composerText = { ...state.composerText };
       const attachmentDrafts = { ...state.attachmentDrafts };
+      const queuedMessages = { ...state.queuedMessages };
       delete panels[id];
       const key = conversationDraftKey(id);
       delete composerText[key];
       delete attachmentDrafts[key];
+      delete queuedMessages[id];
       const editPrefix = editMessageDraftKey(id, "");
       for (const draftKey of Object.keys(attachmentDrafts)) {
         if (draftKey.startsWith(editPrefix)) delete attachmentDrafts[draftKey];
@@ -148,7 +177,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       for (const [artifactId, draft] of Object.entries(drafts)) {
         if (draft?.conversationId === id || artifactIds.includes(artifactId)) delete drafts[artifactId];
       }
-      return { panels, drafts, composerText, attachmentDrafts };
+      return { panels, drafts, composerText, attachmentDrafts, queuedMessages };
     });
     persistence.forget(id, artifactIds);
   },

@@ -7,6 +7,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useDeferredValue, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { CommandPalette } from "./command-palette";
+import { isCommandPaletteShortcut } from "./keyboard-shortcuts";
 import { useCompactLayout } from "./media";
 import type { Conversation, ConversationListItem, ConversationSnapshot } from "@/lib/conversations/contracts";
 import { api, conversationArtifactsKey, conversationKey, conversationListKey, conversationSearchKey, conversationSnapshotsKey, libraryKey } from "./api";
@@ -41,6 +43,7 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
   const router = useRouter();
   const client = useQueryClient();
   const [action, setAction] = useState<{ kind: "rename" | "delete"; conversation: Conversation } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);
   const trimmedQuery = query.trim();
@@ -93,11 +96,21 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
     }
     if (conversationId !== id) void client.invalidateQueries({ queryKey: conversationKey(id), refetchType: "none" });
   }), [client, conversationId, onConversationDeleted]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isCommandPaletteShortcut(event)) return;
+      event.preventDefault();
+      setPaletteOpen((current) => !current);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   function closeCompactSidebar() { if (compact) setSidebar(false); }
   const list = useQuery({
     queryKey: conversationListKey,
     queryFn: ({ signal }) => api<ConversationListItem[]>("/api/conversations", "GET", undefined, signal),
-    enabled: !searching,
+    enabled: !searching || paletteOpen,
     refetchInterval: 1500,
   });
   const search = useQuery({
@@ -136,6 +149,10 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
       </div>
       <Link className="button" href="/" onClick={closeCompactSidebar}><Plus size={16} />新会话</Link>
       <Link className="button button-ghost" href="/library" onClick={closeCompactSidebar}><BookOpen size={16} />资料库</Link>
+      <Button variant="ghost" className="palette-trigger" aria-label="快捷切换或新建会话" onClick={() => setPaletteOpen(true)}>
+        <span>快捷切换</span>
+        <kbd className="shortcut-hint" aria-hidden="true">⌘K</kbd>
+      </Button>
       <div className="conversation-search">
         <Search size={15} aria-hidden="true" />
         <input ref={searchInput} type="search" aria-label="搜索会话" placeholder="搜索会话" maxLength={200}
@@ -180,6 +197,13 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
       {notice && <p className="workspace-notice" aria-live="polite">{notice}</p>}
       <ConversationDeletedContext.Provider value={onConversationDeleted}>{children}</ConversationDeletedContext.Provider>
     </div>
+    <CommandPalette
+      open={paletteOpen}
+      onOpenChange={setPaletteOpen}
+      conversations={list.data ?? []}
+      currentConversationId={conversationId}
+      onNavigate={closeCompactSidebar}
+    />
     <Dialog.Root open={Boolean(action)} onOpenChange={(open) => { if (!open) setAction(null); }}>
       <Dialog.Portal>
         <Dialog.Backdrop className="modal-backdrop" />
