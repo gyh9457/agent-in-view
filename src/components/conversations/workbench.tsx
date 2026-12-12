@@ -22,6 +22,7 @@ import { Shell } from "./shell";
 import { api, artifactKey, conversationKey, conversationListKey, runTraceKey } from "./api";
 import { Composer, type ComposerSubmission } from "./composer";
 import { ConversationTransport } from "./chat-transport";
+import { browserConnectionEnvironment, ConnectionRetriesExhausted, type ConnectionState } from "./connection-recovery";
 import { useModelCatalog } from "./model-picker";
 import { RunTrace } from "./run-trace";
 import { McpStatusPanel, useMcpServers } from "./mcp-status-panel";
@@ -145,7 +146,10 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     void client.invalidateQueries({ queryKey: conversationKey(id) });
     void client.invalidateQueries({ queryKey: conversationListKey });
   }, [client, id]);
-  const [transport] = useState(() => new ConversationTransport(id, refresh));
+  const [connectionState, setConnectionState] = useState<ConnectionState>("connected");
+  const [transport] = useState(() => new ConversationTransport(id, refresh, { onConnectionState: setConnectionState }));
+  const recovery = useRef<AbortController | null>(null);
+  const [recovering, setRecovering] = useState(false);
   const [liveCompaction, setLiveCompaction] = useState<{ runId?: string; event: CompactionEvent }>();
   const initialRun = useRef(snapshot.activeRun);
   const compact = useCompactLayout();
@@ -258,7 +262,11 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   useEffect(() => {
     let mounted = true;
     if (initialRun.current) void resumeStream().finally(() => { if (mounted) setOpening(false); });
-    return () => { mounted = false; transport.disconnect(); };
+    return () => {
+      mounted = false;
+      recovery.current?.abort();
+      transport.disconnect();
+    };
   }, [resumeStream, transport]);
 
   useLayoutEffect(() => {
@@ -291,6 +299,44 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     },
   });
   const busy = opening || status === "submitted" || status === "streaming" || retry.isPending;
+  const recoverConnection = useCallback(async () => {
+    if (recovery.current) return;
+    const request = new AbortController();
+    recovery.current = request;
+    setRecovering(true);
+    try {
+      const latest = await client.fetchQuery({
+        queryKey: conversationKey(id),
+        queryFn: ({ signal }) => api<ConversationSnapshot>("/api/conversations/" + id, "GET", undefined, signal),
+        networkMode: "always",
+        retry: false,
+      }).catch(() => null);
+      if (!latest || request.signal.aborted) return;
+      clearError();
+      setMessages(savedHistory(latest));
+      if (latest.activeRun) await resumeStream();
+    } finally {
+      recovery.current = null;
+      if (!request.signal.aborted) setRecovering(false);
+    }
+  }, [clearError, client, id, resumeStream, setMessages]);
+
+  useEffect(() => {
+    if (busy || !(error instanceof ConnectionRetriesExhausted)) return;
+    const environment = browserConnectionEnvironment();
+    if (!environment) return;
+    const onOnline = () => { void recoverConnection(); };
+    const onVisibility = () => {
+      if (environment.isVisible() && environment.isOnline()) void recoverConnection();
+    };
+    environment.networkEvents.addEventListener("online", onOnline);
+    environment.visibilityEvents.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      environment.networkEvents.removeEventListener("online", onOnline);
+      environment.visibilityEvents.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [busy, error, recoverConnection]);
+
   const lastMessage = messages.at(-1);
   // The previous reply remains in the transcript while the retry connects.
   const currentMessage = retry.isPending && lastMessage?.id === retry.variables?.previousMessageId
@@ -373,6 +419,9 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           onClick={() => setPanel(id, { open: true, artifactId: panel?.artifactId ?? preferredArtifactId })}><PanelRightOpen size={17} />产物</Button>}
       </div>
     </header>
+    {connectionState !== "connected" && <p className="connection-status" aria-live="polite">
+      {connectionState === "offline" ? "网络已断开，恢复后自动续传" : "连接中断，正在重连…"}
+    </p>}
     <div className="chat-viewport" role="region" aria-label="会话消息" ref={viewport} onScroll={(event) => {
       const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
       atBottom.current = scrollHeight - scrollTop - clientHeight < 32;
@@ -419,16 +468,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         {!busy && (snapshot.lastRun?.status === "failed" || snapshot.lastRun?.status === "stopped") &&
           <Button disabled={modelBlocked || Boolean(snapshot.activeRun)}
             onClick={() => retry.mutate({ modelId: model?.id, previousMessageId: lastMessage?.id })}>重试</Button>}
-        {!busy && error && <Button onClick={async () => {
-          clearError();
-          const latest = await client.fetchQuery({
-            queryKey: conversationKey(id), queryFn: () => api<ConversationSnapshot>("/api/conversations/" + id),
-          }).catch(() => null);
-          if (latest) {
-            setMessages(savedHistory(latest));
-            if (latest.activeRun) await resumeStream();
-          }
-        }}>恢复连接</Button>}
+        {!busy && error && <Button disabled={recovering} onClick={recoverConnection}>恢复连接</Button>}
       </div>
     </div>
     <div className="chat-footer">
@@ -437,7 +477,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer inputRef={composerInput} draftKey={conversationDraftKey(id)} busy={busy} blocked={modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
+      <Composer inputRef={composerInput} draftKey={conversationDraftKey(id)} busy={busy} blocked={recovering || modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
         modelPicker={{
           models: catalog.data?.models ?? [], modelId, model, unavailable: modelUnavailable, onChange: switchModel.mutate,
           disabled: busy || Boolean(snapshot.activeRun) || switchModel.isPending,
