@@ -79,23 +79,39 @@ function toEntry(change: DraftChange, updatedAt: number): Entry | undefined {
 
 export function createDraftStorage(getStorage: () => StorageAccess | undefined) {
   let entries: Entry[] = [];
+  let lastPayload: string | null | undefined;
   let lastUpdatedAt = 0;
 
-  function write(next: Entry[], stored?: string) {
+  function read() {
+    try {
+      const storage = getStorage();
+      if (!storage) return { entries };
+      const raw = storage.getItem(draftStorageKey);
+      if (raw === lastPayload) return { raw, entries };
+      const parsed = envelope.safeParse(raw && JSON.parse(raw));
+      return { raw, entries: parsed.success ? parsed.data.entries.filter(keepEntry) : [] };
+    } catch {
+      return { entries };
+    }
+  }
+
+  function write(next: Entry[], stored?: string | null) {
     const encoded = next.toSorted((a, b) => a.updatedAt - b.updatedAt)
       .map((entry) => ({ entry, json: JSON.stringify(entry) }));
     let bytes = utf16Bytes(envelopeStart + envelopeEnd) + encoded.reduce((total, { json }) => total + utf16Bytes(json) + 2, 0);
     while (encoded.length && bytes - utf16Bytes(",") > maxPayloadBytes) {
       bytes -= utf16Bytes(encoded.shift()!.json) + 2;
     }
+    lastPayload = undefined;
     while (true) {
       try {
         const storage = getStorage();
-        if (!encoded.length) storage?.removeItem(draftStorageKey);
-        else {
-          const payload = envelopeStart + encoded.map(({ json }) => json).join(",") + envelopeEnd;
-          if (payload !== stored) storage?.setItem(draftStorageKey, payload);
+        const payload = encoded.length ? envelopeStart + encoded.map(({ json }) => json).join(",") + envelopeEnd : null;
+        if (storage && payload !== stored) {
+          if (payload === null) storage.removeItem(draftStorageKey);
+          else storage.setItem(draftStorageKey, payload);
         }
+        lastPayload = storage ? payload : undefined;
         break;
       } catch (error) {
         if (!error || typeof error !== "object" || !("name" in error) || error.name !== "QuotaExceededError" || !encoded.length) break;
@@ -107,35 +123,34 @@ export function createDraftStorage(getStorage: () => StorageAccess | undefined) 
 
   return {
     hydrate() {
-      try {
-        const stored = getStorage()?.getItem(draftStorageKey);
-        if (stored == null) return entries;
-        const parsed = envelope.safeParse(JSON.parse(stored));
-        write(parsed.success ? parsed.data.entries.filter(keepEntry) : [], stored);
-        lastUpdatedAt = entries.at(-1)?.updatedAt ?? 0;
-      } catch {
-        write([]);
-      }
+      const current = read();
+      write(current.entries, current.raw);
+      lastUpdatedAt = entries.at(-1)?.updatedAt ?? 0;
       return entries;
     },
     save(change: DraftChange) {
       const { kind, key } = change;
-      const previous = entries.find((entry) => entry.kind === kind && entry.key === key);
-      const updatedAt = Math.max(Date.now(), lastUpdatedAt + 1);
+      const known = entries.find((entry) => entry.kind === kind && entry.key === key);
+      const current = read();
+      const previous = current.entries.find((entry) => entry.kind === kind && entry.key === key);
+      const updatedAt = current.entries.reduce((time, entry) => Math.max(time, entry.updatedAt + 1),
+        Math.max(Date.now(), lastUpdatedAt + 1));
       const next = toEntry(change, updatedAt);
       if (next && keepEntry(next)) {
-        if (previous && JSON.stringify({ ...previous, updatedAt }) === JSON.stringify(next)) return;
+        if (previous && previous.updatedAt === known?.updatedAt &&
+          JSON.stringify({ ...previous, updatedAt }) === JSON.stringify(next)) return;
         lastUpdatedAt = updatedAt;
-        write([...entries.filter((entry) => entry !== previous), next]);
-      } else if (previous) {
-        write(entries.filter((entry) => entry !== previous));
+        write([...current.entries.filter((entry) => entry !== previous), next], current.raw);
+      } else if (previous && previous.updatedAt === known?.updatedAt) {
+        write(current.entries.filter((entry) => entry !== previous), current.raw);
       }
     },
     forget(conversationId: string, artifactIds: string[]) {
-      const remaining = entries.filter((entry) => entry.kind === "artifact"
+      const current = read();
+      const remaining = current.entries.filter((entry) => entry.kind === "artifact"
         ? entry.conversationId !== conversationId && !artifactIds.includes(entry.key)
         : entry.key !== conversationId);
-      if (remaining.length !== entries.length) write(remaining);
+      if (remaining.length !== current.entries.length) write(remaining, current.raw);
     },
   };
 }

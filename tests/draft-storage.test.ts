@@ -47,6 +47,23 @@ describe("local workbench draft storage", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("cleans drafts from other tabs without restoring deleted entries on a later write", () => {
+    const storage = memoryStorage();
+    const first = createDraftStorage(() => storage);
+    const second = createDraftStorage(() => storage);
+    const stale = createDraftStorage(() => storage);
+
+    first.hydrate();
+    second.save(composer("Other tab's draft"));
+    second.save(artifact("Other tab's edit"));
+    stale.hydrate();
+    first.forget(conversationId, []);
+    expect(storage.getItem(draftStorageKey)).toBeNull();
+
+    stale.save(composer("New draft", "__new__"));
+    expect(createDraftStorage(() => storage).hydrate()).toMatchObject([composer("New draft", "__new__")]);
+  });
+
   it.each(["", "{", '{"version":2,"entries":[]}', '{"version":1,"entries":[{"kind":"composer"}]}'])(
     "discards invalid stored data (%s)", (raw) => {
       const storage = memoryStorage();

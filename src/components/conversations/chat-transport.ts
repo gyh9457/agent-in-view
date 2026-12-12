@@ -4,11 +4,16 @@ import { ApiError } from "./api";
 import { browserConnectionEnvironment, readWithSilenceTimeout, retryConnection, type ConnectionEnvironment, type ConnectionState } from "./connection-recovery";
 
 type Transport = ChatTransport<UIMessage>;
+export class ChatSendConflict extends ApiError {
+  constructor(message: string) { super(409, message); }
+}
+
 type TransportOptions = {
   silenceTimeoutMs?: number;
   environment?: ConnectionEnvironment;
   random?: () => number;
   onConnectionState?: (state: ConnectionState) => void;
+  onRunFinished?: (runId: string) => void;
 };
 
 type Connection = {
@@ -29,9 +34,12 @@ export class ConversationTransport implements Transport {
   private connectionGeneration = 0;
   private connectionState: ConnectionState = "connected";
   private pendingAcceptance?: { messageId: string; accept: () => void };
+  private following?: { runId?: string };
   runId?: string;
 
-  constructor(private id: string, private onRunStarted?: () => void, private options: TransportOptions = {}) {}
+  constructor(private id: string, private onRunStarted?: (runId: string) => void, private options: TransportOptions = {}) {}
+
+  get activeRunId() { return this.following?.runId; }
 
   private report(state: ConnectionState) {
     if (state === this.connectionState) return;
@@ -59,13 +67,14 @@ export class ConversationTransport implements Transport {
   private acknowledge(messageId?: string) {
     const pending = this.pendingAcceptance;
     if (pending && pending.messageId === messageId) pending.accept();
-    this.onRunStarted?.();
+    if (this.runId) this.onRunStarted?.(this.runId);
   }
 
   disconnect() {
     this.connectionGeneration++;
     this.subscription.abort();
     this.subscription = new AbortController();
+    this.following = undefined;
     this.report("connected");
   }
 
@@ -74,6 +83,7 @@ export class ConversationTransport implements Transport {
       api: "/api/conversations/" + this.id + "/chat",
       fetch: async (input, init) => {
         const response = await fetch(input, { ...init, signal });
+        signal.throwIfAborted();
         if (response.ok) {
           this.runId = response.headers.get("X-Run-Id") ?? this.runId;
           return response;
@@ -110,6 +120,7 @@ export class ConversationTransport implements Transport {
       return this.follow(stream, connection, [], this.runId);
     } catch (error) {
       try {
+        if (error instanceof ApiError && error.status === 409) throw new ChatSendConflict(error.message);
         if (!(error instanceof TypeError) || signal.aborted) throw error;
         if (!this.runId) {
           const snapshot = await this.recoverWhenOnline(connection);
@@ -130,8 +141,10 @@ export class ConversationTransport implements Transport {
   async reconnectToStream(options: Parameters<Transport["reconnectToStream"]>[0]) {
     const connection = this.connection(options.abortSignal);
     try {
-      const snapshot = await this.recoverWhenOnline(connection);
-      this.runId = snapshot.lastRun?.id;
+      const body = options.body as { snapshot?: ConversationSnapshot } | undefined;
+      const snapshot = body?.snapshot ?? await this.recoverWhenOnline(connection);
+      connection.signal.throwIfAborted();
+      this.runId = snapshot.activeRun?.id ?? snapshot.lastRun?.id;
       if (snapshot.activeRun) return this.follow(null, connection, snapshot.prefix, snapshot.activeRun.id, snapshot.lastSeq);
       if (snapshot.lastRun) return this.follow(null, connection, [], snapshot.lastRun.id);
       connection.report("connected");
@@ -162,8 +175,10 @@ export class ConversationTransport implements Transport {
     const silenceTimeoutMs = this.options.silenceTimeoutMs ?? 35_000;
     const cancellation = new AbortController();
     const streamSignal = AbortSignal.any([signal, cancellation.signal]);
+    const following = { runId: initialRunId };
+    this.following = following;
     return new ReadableStream<UIMessageChunk>({
-      async start(controller) {
+      start: async (controller) => {
         let runId = initialRunId;
         let cursor = initialCursor;
         try {
@@ -196,7 +211,10 @@ export class ConversationTransport implements Transport {
                 runId = eventRunId;
                 cursor = seq;
                 controller.enqueue(chatChunk(chunk));
-                if (chunk.type === "finish") return;
+                if (chunk.type === "finish") {
+                  this.options.onRunFinished?.(eventRunId);
+                  return;
+                }
               }
             } finally {
               void reader.cancel().catch(() => {});
@@ -209,6 +227,7 @@ export class ConversationTransport implements Transport {
           if (signal.aborted) controller.close();
           else controller.error(error);
         } finally {
+          if (this.following === following) this.following = undefined;
           void initial?.cancel().catch(() => {});
           report("connected");
         }

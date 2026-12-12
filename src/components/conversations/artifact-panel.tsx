@@ -10,6 +10,7 @@ import type { Approval, ArtifactDetail, ArtifactSummary, ArtifactVersion } from 
 import { Button } from "@/components/ui/button";
 import { api, ApiError, artifactKey, conversationKey } from "./api";
 import { ApprovalActions, ApprovalStatusLine } from "./approval-actions";
+import { broadcastTabSync } from "./tab-sync";
 import { ArtifactCodeBlock } from "./artifact-code-block";
 import { ArtifactCopyButton } from "./artifact-copy-button";
 import { artifactFilename, downloadArtifact } from "./artifact-export";
@@ -91,6 +92,7 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
     }),
     onSuccess: async (_, { edit }) => {
       if (useWorkbench.getState().drafts[artifactId] === edit) setDraft(artifactId);
+      broadcastTabSync({ type: "artifact_updated", conversationId });
       await Promise.all([
         client.invalidateQueries({ queryKey: artifactKey(conversationId, artifactId) }),
         client.invalidateQueries({ queryKey: conversationKey(conversationId) }),

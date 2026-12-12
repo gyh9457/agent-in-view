@@ -27,6 +27,8 @@ export function attachmentSubmission(text: string, attachments: DraftAttachment[
 type PanelView = { open: boolean; artifactId?: string; version?: number; diff?: boolean; diffBase?: number };
 type OwnedEditDraft = EditDraft & { conversationId: string };
 type WorkbenchState = {
+  notice: string | null;
+  setNotice: (notice: string | null) => void;
   hydrateDrafts: () => void;
   sidebarOpen: boolean | null;
   setSidebar: (open: boolean) => void;
@@ -36,6 +38,7 @@ type WorkbenchState = {
   setDraft: (artifactId: string, draft?: OwnedEditDraft) => void;
   composerText: Record<string, string | undefined>;
   setComposerText: (key: string, text: string) => void;
+  persistComposerDraft: (key: string) => void;
   quoteArtifact: (conversationId: string, quote: ArtifactQuote) => boolean;
   attachmentDrafts: Record<string, AttachmentDraft | undefined>;
   updateAttachmentDraft: (key: string, update: (draft: AttachmentDraft) => AttachmentDraft) => void;
@@ -46,6 +49,8 @@ const persistence = createDraftStorage(() => typeof window === "undefined" ? und
 let draftsHydrated = false;
 
 export const useWorkbench = create<WorkbenchState>((set, get) => ({
+  notice: null,
+  setNotice: (notice) => set({ notice }),
   hydrateDrafts: () => {
     if (draftsHydrated || typeof window === "undefined") return;
     draftsHydrated = true;
@@ -93,6 +98,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       return { composerText };
     });
     persistence.save({ kind: "composer", key, value: text });
+  },
+  persistComposerDraft: (key) => {
+    const { composerText, attachmentDrafts } = get();
+    const text = composerText[key];
+    const draft = attachmentDrafts[key];
+    if (text) persistence.save({ kind: "composer", key, value: text });
+    if (draft) persistence.save({ kind: "attachments", key, value: draft });
   },
   quoteArtifact: (conversationId, quote) => {
     get().hydrateDrafts();

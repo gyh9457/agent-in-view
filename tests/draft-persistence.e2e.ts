@@ -64,7 +64,9 @@ test("restores composer text, ready attachments, and artifact edits on reload an
   // Delete from the home page after reloading so the conversation snapshot is outside the query cache.
   await page.locator(".conversation-row").filter({ has: conversation })
     .getByRole("button", { name: "删除 create artifacts", exact: true }).click();
-  await page.getByRole("button", { name: "确认删除", exact: true }).click();
+  const deletion = page.getByRole("dialog", { name: "删除会话" });
+  await deletion.getByRole("button", { name: "确认删除", exact: true }).click();
+  await expect(deletion).toHaveCount(0);
   await expect(conversation).toHaveCount(0);
   await page.reload();
   await expect(composer).toHaveValue("New conversation input");
