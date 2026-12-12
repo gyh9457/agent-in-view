@@ -16,7 +16,7 @@ import { artifactFilename, downloadArtifact } from "./artifact-export";
 import { ArtifactPreview } from "./artifact-preview";
 import { ErrorBoundary } from "./error-boundary";
 import { MarkdownContent } from "./markdown";
-import { useWorkbench } from "./ui-state";
+import { useWorkbench, type EditDraft } from "./ui-state";
 
 type ArtifactPanelProps = {
   conversationId: string;
@@ -86,11 +86,11 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
   const path = "/api/conversations/" + conversationId + "/artifacts/" + artifactId;
   const artifact = useQuery({ queryKey: artifactKey(conversationId, artifactId), queryFn: () => api<ArtifactDetail>(path) });
   const save = useMutation({
-    mutationFn: () => api<ArtifactVersion>(path, "PATCH", draft && {
-      title: draft.title, content: draft.content, expectedVersion: draft.baseVersion,
+    mutationFn: ({ edit, expectedVersion }: { edit: EditDraft; expectedVersion: number }) => api<ArtifactVersion>(path, "PATCH", {
+      title: edit.title, content: edit.content, expectedVersion,
     }),
-    onSuccess: async () => {
-      setDraft(artifactId);
+    onSuccess: async (_, { edit }) => {
+      if (useWorkbench.getState().drafts[artifactId] === edit) setDraft(artifactId);
       await Promise.all([
         client.invalidateQueries({ queryKey: artifactKey(conversationId, artifactId) }),
         client.invalidateQueries({ queryKey: conversationKey(conversationId) }),
@@ -98,7 +98,7 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
     },
     onError: (error) => {
       if (error instanceof ApiError && error.status === 409) {
-        void client.invalidateQueries({ queryKey: artifactKey(conversationId, artifactId) });
+        return client.invalidateQueries({ queryKey: artifactKey(conversationId, artifactId) });
       }
     },
   });
@@ -116,7 +116,7 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
   const defaultBase = compareCandidates.find((version) => version.version < visible.version) ?? compareCandidates[0];
   const diffBase = compareCandidates.find((version) => version.version === panel?.diffBase) ?? defaultBase;
   const pending = approvals.find((approval) => approval.status === "pending");
-  const stale = draft && draft.baseVersion !== currentVersion;
+  const stale = draft && draft.baseVersion < currentVersion;
   const title = editing ? draft?.title ?? visible.title : visible.title;
   return <>
     <div className="artifact-controls">
@@ -133,15 +133,25 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
         onClick={() => downloadArtifact(artifactFilename(kind, title, language), content)}><Download size={14} />下载</Button>
     </div>
     <div className="artifact-content">
+      {editing && stale && <div className="artifact-conflict">
+        <p role="alert">本地编辑基于 v{draft.baseVersion}，最新保存版本为 v{currentVersion}。</p>
+        <Button disabled={save.isPending} onClick={() => {
+          setDraft(artifactId);
+          setPanel(conversationId, { version: undefined, diff: false, diffBase: undefined });
+          save.reset();
+        }}>放弃本地编辑（加载最新版）</Button>
+        <Button disabled={!draft.title.trim() || save.isPending} onClick={() =>
+          save.mutate({ edit: draft, expectedVersion: currentVersion })}>以当前内容覆盖保存为新版</Button>
+      </div>}
       {panel?.diff && diffBase
         ? <LineDiff visible={visible} base={diffBase} />
         : <>
           {editing ? <input aria-label="产物标题" maxLength={160} value={title} onChange={(event) => setDraft(artifactId, {
-            title: event.target.value, content, baseVersion: draft?.baseVersion ?? currentVersion,
+            title: event.target.value, content, baseVersion: draft?.baseVersion ?? currentVersion, conversationId,
           })} /> : <h3>{title}</h3>}
           {editing && <textarea className={kind === "code" ? "code-editor" : undefined} spellCheck={kind !== "code"}
             aria-label="产物内容" value={content} maxLength={200_000} onChange={(event) => setDraft(artifactId, {
-              title, content: event.target.value, baseVersion: draft?.baseVersion ?? currentVersion,
+              title, content: event.target.value, baseVersion: draft?.baseVersion ?? currentVersion, conversationId,
             })} />}
           <ArtifactPreview key={visible.version} conversationId={conversationId} onQuoted={onQuoted}
             source={{ kind, language, title, version: visible.version, draft: editing && Boolean(draft) }}>
@@ -151,11 +161,6 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
             </ErrorBoundary>
           </ArtifactPreview>
         </>}
-      {stale && <div className="artifact-conflict">
-        <p role="alert">产物已有更新。草稿仍在，可以查看新版并重新确认保存。</p>
-        <Button onClick={() => { setDraft(artifactId); save.reset(); }}>载入最新版本并放弃草稿</Button>
-        <Button onClick={() => { setDraft(artifactId, { ...draft, baseVersion: currentVersion }); save.reset(); }}>保留草稿并基于最新版编辑</Button>
-      </div>}
       {save.error && <p role="alert">{save.error.message}</p>}
     </div>
     {pending && <section className="publish-review" aria-label="产物发布审批">
@@ -165,7 +170,8 @@ function ArtifactEditor({ conversationId, artifactId, approvals, onQuoted }: {
         disabled={!editing || Boolean(draft) || pending.targetVersion !== latest.version} />
     </section>}
     {!pending && approvals[0] && <div className="publish-review"><ApprovalStatusLine approval={approvals[0]} /></div>}
-    {editing && <footer><Button variant="primary" disabled={!draft || !title.trim() || !!stale || save.isPending} onClick={() => save.mutate()}>保存新版本</Button></footer>}
+    {editing && <footer><Button variant="primary" disabled={!draft || !title.trim() || stale || save.isPending}
+      onClick={() => { if (draft) save.mutate({ edit: draft, expectedVersion: draft.baseVersion }); }}>保存新版本</Button></footer>}
   </>;
 }
 

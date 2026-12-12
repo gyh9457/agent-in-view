@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { hasMessageContent, type AttachmentReference } from "@/lib/conversations/contracts";
 import { appendArtifactQuote, type ArtifactQuote } from "./artifact-quote";
+import { createDraftStorage } from "./draft-storage";
 
 export type EditDraft = { title: string; content: string; baseVersion: number };
 export type DraftAttachment = { key: string; filename: string } & (
@@ -24,13 +25,15 @@ export function attachmentSubmission(text: string, attachments: DraftAttachment[
 }
 
 type PanelView = { open: boolean; artifactId?: string; version?: number; diff?: boolean; diffBase?: number };
+type OwnedEditDraft = EditDraft & { conversationId: string };
 type WorkbenchState = {
+  hydrateDrafts: () => void;
   sidebarOpen: boolean | null;
   setSidebar: (open: boolean) => void;
   panels: Record<string, PanelView>;
   setPanel: (conversationId: string, panel: Partial<PanelView>) => void;
-  drafts: Record<string, EditDraft | undefined>;
-  setDraft: (artifactId: string, draft?: EditDraft) => void;
+  drafts: Record<string, OwnedEditDraft | undefined>;
+  setDraft: (artifactId: string, draft?: OwnedEditDraft) => void;
   composerText: Record<string, string | undefined>;
   setComposerText: (key: string, text: string) => void;
   quoteArtifact: (conversationId: string, quote: ArtifactQuote) => boolean;
@@ -39,7 +42,30 @@ type WorkbenchState = {
   forget: (conversationId: string, artifactIds: string[]) => void;
 };
 
+const persistence = createDraftStorage(() => typeof window === "undefined" ? undefined : window.localStorage);
+let draftsHydrated = false;
+
 export const useWorkbench = create<WorkbenchState>((set, get) => ({
+  hydrateDrafts: () => {
+    if (draftsHydrated || typeof window === "undefined") return;
+    draftsHydrated = true;
+    const { drafts, composerText, attachmentDrafts } = get();
+    const restored = { drafts: { ...drafts }, composerText: { ...composerText }, attachmentDrafts: { ...attachmentDrafts } };
+    for (const entry of persistence.hydrate()) {
+      switch (entry.kind) {
+        case "artifact":
+          restored.drafts[entry.key] = { ...entry.value, conversationId: entry.conversationId };
+          break;
+        case "composer":
+          restored.composerText[entry.key] = entry.value;
+          break;
+        case "attachments":
+          restored.attachmentDrafts[entry.key] = entry.value;
+          break;
+      }
+    }
+    set(restored);
+  },
   sidebarOpen: null,
   setSidebar: (open) => set({ sidebarOpen: open }),
   panels: {},
@@ -47,20 +73,29 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     panels: { ...state.panels, [id]: { ...(state.panels[id] ?? { open: false }), ...patch } },
   })),
   drafts: {},
-  setDraft: (id, draft) => set((state) => {
-    const drafts = { ...state.drafts };
-    if (draft) drafts[id] = draft;
-    else delete drafts[id];
-    return { drafts };
-  }),
+  setDraft: (id, draft) => {
+    get().hydrateDrafts();
+    set((state) => {
+      const drafts = { ...state.drafts };
+      if (draft) drafts[id] = draft;
+      else delete drafts[id];
+      return { drafts };
+    });
+    persistence.save({ kind: "artifact", key: id, value: draft });
+  },
   composerText: {},
-  setComposerText: (key, text) => set((state) => {
-    const composerText = { ...state.composerText };
-    if (text) composerText[key] = text;
-    else delete composerText[key];
-    return { composerText };
-  }),
+  setComposerText: (key, text) => {
+    get().hydrateDrafts();
+    set((state) => {
+      const composerText = { ...state.composerText };
+      if (text) composerText[key] = text;
+      else delete composerText[key];
+      return { composerText };
+    });
+    persistence.save({ kind: "composer", key, value: text });
+  },
   quoteArtifact: (conversationId, quote) => {
+    get().hydrateDrafts();
     const key = conversationDraftKey(conversationId);
     const { composerText, setComposerText } = get();
     const existing = composerText[key] ?? "";
@@ -70,27 +105,41 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     return true;
   },
   attachmentDrafts: {},
-  updateAttachmentDraft: (key, update) => set((state) => {
-    const previous = state.attachmentDrafts[key] ?? emptyAttachmentDraft;
+  updateAttachmentDraft: (key, update) => {
+    get().hydrateDrafts();
+    const previous = get().attachmentDrafts[key] ?? emptyAttachmentDraft;
     const draft = update(previous);
-    if (draft === previous) return state;
-    const attachmentDrafts = { ...state.attachmentDrafts };
-    if (draft.attachments.length || draft.error) attachmentDrafts[key] = draft;
-    else delete attachmentDrafts[key];
-    return { attachmentDrafts };
-  }),
-  forget: (id, artifactIds) => set((state) => {
-    const panels = { ...state.panels };
-    const drafts = { ...state.drafts };
-    const composerText = { ...state.composerText };
-    const attachmentDrafts = { ...state.attachmentDrafts };
-    delete panels[id];
-    const key = conversationDraftKey(id);
-    delete composerText[key];
-    delete attachmentDrafts[key];
-    for (const artifactId of artifactIds) delete drafts[artifactId];
-    return { panels, drafts, composerText, attachmentDrafts };
-  }),
+    if (draft === previous) return;
+    set((state) => {
+      const attachmentDrafts = { ...state.attachmentDrafts };
+      if (draft.attachments.length || draft.error) attachmentDrafts[key] = draft;
+      else delete attachmentDrafts[key];
+      return { attachmentDrafts };
+    });
+    persistence.save({ kind: "attachments", key, value: draft });
+  },
+  forget: (id, artifactIds) => {
+    get().hydrateDrafts();
+    set((state) => {
+      const panels = { ...state.panels };
+      const drafts = { ...state.drafts };
+      const composerText = { ...state.composerText };
+      const attachmentDrafts = { ...state.attachmentDrafts };
+      delete panels[id];
+      const key = conversationDraftKey(id);
+      delete composerText[key];
+      delete attachmentDrafts[key];
+      const editPrefix = editMessageDraftKey(id, "");
+      for (const draftKey of Object.keys(attachmentDrafts)) {
+        if (draftKey.startsWith(editPrefix)) delete attachmentDrafts[draftKey];
+      }
+      for (const [artifactId, draft] of Object.entries(drafts)) {
+        if (draft?.conversationId === id || artifactIds.includes(artifactId)) delete drafts[artifactId];
+      }
+      return { panels, drafts, composerText, attachmentDrafts };
+    });
+    persistence.forget(id, artifactIds);
+  },
 }));
 
 export function useAttachmentDraft(key?: string) {

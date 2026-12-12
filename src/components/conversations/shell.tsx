@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, GitBranch, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useDeferredValue, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useCompactLayout } from "./media";
 import type { Conversation, ConversationListItem, ConversationSnapshot } from "@/lib/conversations/contracts";
@@ -35,6 +35,7 @@ function conversationRows(conversations: ConversationListItem[]) {
 }
 
 export function Shell({ conversationId, children }: { conversationId?: string; children: ReactNode }) {
+  useEffect(() => { useWorkbench.getState().hydrateDrafts(); }, []);
   const router = useRouter();
   const client = useQueryClient();
   const [action, setAction] = useState<{ kind: "rename" | "delete"; conversation: Conversation } | null>(null);
