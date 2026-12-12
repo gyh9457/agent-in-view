@@ -1,11 +1,11 @@
 import { sendMessage } from "@/lib/conversations/contracts";
-import { handle, readBody, RequestError, type ConversationRoute } from "@/lib/conversations/http";
+import { handleMutation, readBody, RequestError, type ConversationRoute } from "@/lib/conversations/http";
 import { getModel } from "@/lib/conversations/model";
 import { resolveModelProfile } from "@/lib/conversations/model-profiles";
 import { getService } from "@/lib/conversations/runtime";
 
 export function POST(request: Request, { params }: ConversationRoute) {
-  return handle(async () => {
+  return handleMutation(request, async () => {
     const { id } = await params;
     const { text, messageId, attachmentIds, modelId } = await readBody(request, sendMessage);
     const service = getService();

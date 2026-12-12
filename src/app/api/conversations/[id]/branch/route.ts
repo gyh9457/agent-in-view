@@ -1,11 +1,11 @@
 import { createBranch } from "@/lib/conversations/contracts";
-import { handle, readBody, type ConversationRoute } from "@/lib/conversations/http";
+import { handleMutation, readBody, type ConversationRoute } from "@/lib/conversations/http";
 import { getModel } from "@/lib/conversations/model";
 import { resolveModelProfile } from "@/lib/conversations/model-profiles";
 import { getService } from "@/lib/conversations/runtime";
 
 export function POST(request: Request, { params }: ConversationRoute) {
-  return handle(async () => {
+  return handleMutation(request, async () => {
     const { id } = await params;
     const input = await readBody(request, createBranch);
     const service = getService();

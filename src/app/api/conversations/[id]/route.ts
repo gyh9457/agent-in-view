@@ -1,5 +1,5 @@
 import { updateConversation } from "@/lib/conversations/contracts";
-import { handle, readBody, RequestError, type ConversationRoute } from "@/lib/conversations/http";
+import { handle, handleMutation, readBody, RequestError, type ConversationRoute } from "@/lib/conversations/http";
 import { resolveModelProfile } from "@/lib/conversations/model-profiles";
 import { getService, getStore } from "@/lib/conversations/runtime";
 
@@ -8,7 +8,7 @@ export function GET(_request: Request, { params }: ConversationRoute) {
 }
 
 export function PATCH(request: Request, { params }: ConversationRoute) {
-  return handle(async () => {
+  return handleMutation(request, async () => {
     const input = await readBody(request, updateConversation);
     const { id } = await params;
     const service = getService();
@@ -21,8 +21,8 @@ export function PATCH(request: Request, { params }: ConversationRoute) {
   });
 }
 
-export function DELETE(_request: Request, { params }: ConversationRoute) {
-  return handle(async () => {
+export function DELETE(request: Request, { params }: ConversationRoute) {
+  return handleMutation(request, async () => {
     const id = (await params).id;
     await getService().reconcile(id);
     getStore().remove(id);

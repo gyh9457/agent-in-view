@@ -71,7 +71,7 @@ describe("MCP server configuration", () => {
     ["invalid schema", JSON.stringify([{ id: "bad/id", name: "Fixture", transport: "stdio", command: "ignored", callToolTimeoutMs: 0 }])],
   ])("returns sanitized 503 responses for %s", async (_, source) => {
     vi.stubEnv("MCP_SERVERS", source);
-    for (const response of [await GET(), await POST()]) {
+    for (const response of [await GET(), await POST(new Request("http://local/api/mcp/servers/refresh", { method: "POST" }))]) {
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: "MCP_SERVERS 配置无效，请检查服务端 MCP 服务目录。" });
     }
@@ -126,7 +126,7 @@ describe("MCP server status", () => {
     const [oldPid] = childPids();
 
     configure(fixture(), fixture({ id: "broken", name: "Recovered" }));
-    const response = await POST();
+    const response = await POST(new Request("http://local/api/mcp/servers/refresh", { method: "POST" }));
     expect(response.status).toBe(200);
     expect((await response.json()).servers).toMatchObject([
       { id: "fixture", status: "connected" },
@@ -141,7 +141,7 @@ describe("MCP server status", () => {
   it("serves healthy tools while refresh is waiting for another server's discovery", async () => {
     const server = fixture();
     configure(server, fixture({ id: "slow", env: { ...server.env, MCP_FIXTURE_LIST_TIMEOUT: "1" }, listToolsTimeoutMs: 1_000 }));
-    const refresh = POST();
+    const refresh = POST(new Request("http://local/api/mcp/servers/refresh", { method: "POST" }));
     const call = mcpClientManager.callTool("fixture", "lookup_doc");
     const first = await Promise.race([refresh.then(() => "refresh"), call.then(() => "tool")]);
     expect((await (await refresh).json()).servers).toMatchObject([{ status: "connected" }, { status: "error" }]);
@@ -155,7 +155,7 @@ describe("MCP server status", () => {
     const [pid] = childPids();
 
     vi.stubEnv("MCP_SERVERS", "[invalid");
-    expect((await POST()).status).toBe(503);
+    expect((await POST(new Request("http://local/api/mcp/servers/refresh", { method: "POST" }))).status).toBe(503);
     expect(() => process.kill(pid, 0)).not.toThrow();
 
     configure(fixture());
