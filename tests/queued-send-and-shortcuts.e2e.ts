@@ -1,35 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
-
-function transcript(page: Page) {
-  return page.getByRole("region", { name: "会话消息" });
-}
-
-function composer(page: Page) {
-  return page.getByRole("textbox", { name: "输入消息" });
-}
-
-function liveRegion(page: Page) {
-  return page.locator('[data-live-region="conversation"]');
-}
-
-async function submit(page: Page, text: string) {
-  await composer(page).fill(text);
-  await composer(page).press("Enter");
-}
-
-async function createConversation(page: Page, firstMessage: string) {
-  await page.goto("/");
-  await submit(page, firstMessage);
-  await expect(page).toHaveURL(/\/c\//);
-  await expect(transcript(page).getByText(`已收到：${firstMessage}`)).toBeVisible();
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
-}
+import { expect, test } from "@playwright/test";
+import { composer, createConversation, liveRegion, stopButton, submit, transcript } from "./fixtures/e2e-helpers";
 
 test("queues a follow-up message while streaming and auto-sends it after completion", async ({ page }) => {
   await createConversation(page, "Queue baseline");
 
   await submit(page, "slow first turn");
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
   await expect(page.getByRole("button", { name: "排队发送" })).toBeVisible();
 
   await submit(page, "Queued follow-up");
@@ -42,21 +18,21 @@ test("queues a follow-up message while streaming and auto-sends it after complet
   await expect(transcript(page).getByText(/已收到：slow first turn/)).toBeVisible();
   await expect(transcript(page).getByText("已收到：Queued follow-up")).toBeVisible();
   await expect(queue).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
+  await expect(stopButton(page)).toHaveCount(0);
 });
 
 test("stops generation with Escape, pauses the queue, and allows manual send or cancel", async ({ page }) => {
   await createConversation(page, "Escape stop baseline");
 
   await submit(page, "slow stop with escape");
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
 
   await submit(page, "Paused after stop");
   const queue = page.getByRole("region", { name: "待发送队列" });
   await expect(queue.getByText("Paused after stop")).toBeVisible();
 
   await composer(page).press("Escape");
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
+  await expect(stopButton(page)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "重试", exact: true })).toBeVisible();
   await expect(queue.getByText("当前回复已停止，排队消息已暂停")).toBeVisible();
   await expect(transcript(page).getByText("已收到：Paused after stop")).toHaveCount(0);
@@ -66,7 +42,7 @@ test("stops generation with Escape, pauses the queue, and allows manual send or 
   await expect(queue).toHaveCount(0);
 
   await submit(page, "slow cancel queued");
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
   await submit(page, "Cancel me before finish");
   await expect(queue.getByText("Cancel me before finish")).toBeVisible();
   await queue.getByRole("button", { name: "取消排队消息" }).click();
@@ -92,7 +68,7 @@ test("opens command palette with Ctrl+K to switch and create conversations witho
   expect(betaUrl).not.toBe(alphaUrl);
 
   await submit(page, "slow palette escape check");
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
 
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "快捷切换与新建会话" });
@@ -101,7 +77,7 @@ test("opens command palette with Ctrl+K to switch and create conversations witho
   // Pressing Escape closes the dialog without stopping the running generation.
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
   await expect(transcript(page).getByText(/已收到：slow palette escape check/)).toBeVisible();
 
   await page.keyboard.press("Control+k");

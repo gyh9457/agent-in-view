@@ -1,28 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ConversationSnapshot } from "../src/lib/conversations/contracts";
-
-function transcript(page: Page) {
-  return page.getByRole("region", { name: "会话消息" });
-}
+import { composer, createConversation, stopButton, submit, transcript } from "./fixtures/e2e-helpers";
 
 function waiting(page: Page) {
   return transcript(page).getByRole("status").filter({ hasText: "正在思考…" });
 }
 
-function composer(page: Page) {
-  return page.getByRole("textbox", { name: "输入消息" });
-}
-
-async function submit(page: Page, text: string) {
-  await composer(page).fill(text);
-  await composer(page).press("Enter");
-}
-
 async function openConversation(page: Page) {
-  await page.goto("/");
-  await submit(page, "TTFT baseline");
-  await expect(transcript(page).getByText("已收到：TTFT baseline")).toBeVisible();
-  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await createConversation(page, "TTFT baseline");
 }
 
 async function snapshot(page: Page): Promise<ConversationSnapshot> {
@@ -53,9 +38,9 @@ test("waits until the first visible stream part and submits only once for synchr
   await expect(transcript(page).locator('article[data-role="assistant"]')).toHaveCount(1);
   await expect(transcript(page).getByText("首个可见分片。", { exact: true })).toBeVisible();
   await expect(waiting(page)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "停止" })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
   await expect(transcript(page).getByText(/已收到：ttft wait/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await expect(stopButton(page)).toHaveCount(0);
 
   const after = await snapshot(page);
   expect(requests).toHaveLength(1);
@@ -85,7 +70,7 @@ test("waits during explicit retry even with an earlier visible assistant reply",
   }
   await expect(transcript(page).getByText("首个可见分片。", { exact: true })).toBeVisible();
   await expect(waiting(page)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "停止" })).toBeVisible();
+  await expect(stopButton(page)).toBeVisible();
   await expect(transcript(page).getByText(/已收到：ttft retry/)).toBeVisible();
   await expect(waiting(page)).toHaveCount(0);
   expect((await snapshot(page)).lastRun?.retry).toBe(true);

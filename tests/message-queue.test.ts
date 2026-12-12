@@ -7,6 +7,7 @@ import {
   type QueueDrainState,
 } from "../src/components/conversations/message-queue";
 import { useWorkbench } from "../src/components/conversations/ui-state";
+import { makeAttachmentReference } from "./fixtures/factories";
 
 function readyDrainState(overrides: Partial<QueueDrainState> = {}): QueueDrainState {
   return {
@@ -66,16 +67,14 @@ describe("message queue rules", () => {
     expect(queuedMessagePreview({
       id: "2",
       text: "",
-      attachments: [{
-        id: "att-1", filename: "notes.md", mediaType: "text/markdown", sizeBytes: 120, kind: "text", url: "/api/attachments/att-1",
-      }],
+      attachments: [makeAttachmentReference({ id: "att-1", filename: "notes.md" })],
     })).toBe("附件：notes.md");
     expect(queuedMessagePreview({
       id: "3",
       text: "   ",
       attachments: [
-        { id: "att-1", filename: "a.md", mediaType: "text/markdown", sizeBytes: 10, kind: "text", url: "/api/attachments/att-1" },
-        { id: "att-2", filename: "b.png", mediaType: "image/png", sizeBytes: 20, kind: "image", url: "/api/attachments/att-2" },
+        makeAttachmentReference({ id: "att-1", filename: "a.md", sizeBytes: 10 }),
+        makeAttachmentReference({ id: "att-2", filename: "b.png", mediaType: "image/png", sizeBytes: 20, kind: "image" }),
       ],
     })).toBe("2 个附件");
   });
