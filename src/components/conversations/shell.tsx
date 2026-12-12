@@ -5,11 +5,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, GitBranch, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useDeferredValue, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useCompactLayout } from "./media";
 import type { Conversation, ConversationListItem, ConversationSnapshot } from "@/lib/conversations/contracts";
-import { api, conversationArtifactsKey, conversationKey, conversationListKey, conversationSearchKey, conversationSnapshotsKey } from "./api";
+import { api, conversationArtifactsKey, conversationKey, conversationListKey, conversationSearchKey, conversationSnapshotsKey, libraryKey } from "./api";
+import { ConversationDeletedContext } from "./sync-context";
+import { broadcastTabSync, subscribeTabSync } from "./tab-sync";
 import { useWorkbench } from "./ui-state";
 
 function conversationRows(conversations: ConversationListItem[]) {
@@ -35,6 +37,7 @@ function conversationRows(conversations: ConversationListItem[]) {
 }
 
 export function Shell({ conversationId, children }: { conversationId?: string; children: ReactNode }) {
+  useEffect(() => { useWorkbench.getState().hydrateDrafts(); }, []);
   const router = useRouter();
   const client = useQueryClient();
   const [action, setAction] = useState<{ kind: "rename" | "delete"; conversation: Conversation } | null>(null);
@@ -47,6 +50,49 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen) ?? !compact;
   const setSidebar = useWorkbench((state) => state.setSidebar);
   const forget = useWorkbench((state) => state.forget);
+  const notice = useWorkbench((state) => state.notice);
+  useEffect(() => {
+    if (!notice) return;
+    let timer: number | undefined;
+    const updateTimer = () => {
+      window.clearTimeout(timer);
+      timer = document.visibilityState === "visible"
+        ? window.setTimeout(() => useWorkbench.getState().setNotice(null), 4_000)
+        : undefined;
+    };
+    document.addEventListener("visibilitychange", updateTimer);
+    updateTimer();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", updateTimer);
+    };
+  }, [notice]);
+  const removeConversation = useCallback((id: string, remote = false) => {
+    const artifactIds = client.getQueryData<ConversationSnapshot>(conversationKey(id))?.artifacts.map(({ id }) => id) ?? [];
+    forget(id, artifactIds);
+    client.removeQueries({ queryKey: conversationKey(id) });
+    client.removeQueries({ queryKey: conversationArtifactsKey(id) });
+    if (conversationId === id) {
+      if (remote) useWorkbench.getState().setNotice("会话已在其他标签页删除");
+      router.replace("/");
+    }
+  }, [client, conversationId, forget, router]);
+  const onConversationDeleted = useCallback((id: string) => {
+    removeConversation(id, true);
+    void client.invalidateQueries({ queryKey: conversationListKey });
+  }, [client, removeConversation]);
+  useEffect(() => subscribeTabSync(({ conversationId: id, type }) => {
+    if (type === "conversation_deleted") {
+      onConversationDeleted(id);
+      return;
+    }
+    void client.invalidateQueries({ queryKey: conversationListKey });
+    if (type === "approval_decided") void client.invalidateQueries({ queryKey: libraryKey });
+    if (type === "approval_decided" || type === "artifact_updated") {
+      void client.invalidateQueries({ queryKey: conversationArtifactsKey(id) });
+    }
+    if (conversationId !== id) void client.invalidateQueries({ queryKey: conversationKey(id), refetchType: "none" });
+  }), [client, conversationId, onConversationDeleted]);
   function closeCompactSidebar() { if (compact) setSidebar(false); }
   const list = useQuery({
     queryKey: conversationListKey,
@@ -67,14 +113,9 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
     mutationFn: ({ id, title }: { id: string; title?: string }) =>
       api("/api/conversations/" + id, title ? "PATCH" : "DELETE", title ? { title } : undefined),
     onSuccess: (_, { id, title }) => {
+      if (!title) removeConversation(id);
       void client.invalidateQueries({ queryKey: conversationListKey });
-      if (!title) {
-        const artifactIds = client.getQueryData<ConversationSnapshot>(conversationKey(id))?.artifacts.map(({ id }) => id) ?? [];
-        forget(id, artifactIds);
-        client.removeQueries({ queryKey: conversationKey(id) });
-        client.removeQueries({ queryKey: conversationArtifactsKey(id) });
-        if (conversationId === id) router.replace("/");
-      }
+      broadcastTabSync({ conversationId: id, type: title ? "conversation_updated" : "conversation_deleted" });
       void client.invalidateQueries({ queryKey: conversationSnapshotsKey });
       setAction(null);
     },
@@ -136,7 +177,8 @@ export function Shell({ conversationId, children }: { conversationId?: string; c
     </aside>
     <div className="workspace-main">
       {!sidebarOpen && <Button className="sidebar-toggle" variant="ghost" onClick={() => setSidebar(true)} aria-label="展开会话侧边栏"><PanelLeftOpen size={18} /></Button>}
-      {children}
+      {notice && <p className="workspace-notice" aria-live="polite">{notice}</p>}
+      <ConversationDeletedContext.Provider value={onConversationDeleted}>{children}</ConversationDeletedContext.Provider>
     </div>
     <Dialog.Root open={Boolean(action)} onOpenChange={(open) => { if (!open) setAction(null); }}>
       <Dialog.Portal>

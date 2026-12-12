@@ -1,12 +1,12 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateId, type UIMessage } from "ai";
 import { ArrowDown, Download, GitBranch, LoaderCircle, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { ArtifactDrawer, ArtifactPanel } from "./artifact-panel";
 import { ConversationMessage } from "./conversation-message";
@@ -17,18 +17,32 @@ import {
   newConversationDraftKey, useWorkbench,
 } from "./ui-state";
 import { Button } from "@/components/ui/button";
-import { isAttachmentPart, type Approval, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot, type RunTraceSummary } from "@/lib/conversations/contracts";
+import { isAttachmentPart, type Approval, type BranchInput, type CompactionEvent, type ContextUsage, type Conversation, type ConversationSnapshot, type Run, type RunTraceSummary } from "@/lib/conversations/contracts";
 import { Shell } from "./shell";
-import { api, artifactKey, conversationKey, conversationListKey, runTraceKey } from "./api";
+import { api, ApiError, artifactKey, conversationKey, conversationListKey, runTraceKey } from "./api";
 import { Composer, type ComposerSubmission } from "./composer";
-import { ConversationTransport } from "./chat-transport";
+import { ChatSendConflict, ConversationTransport } from "./chat-transport";
+import { browserConnectionEnvironment, ConnectionRetriesExhausted, type ConnectionState } from "./connection-recovery";
 import { useModelCatalog } from "./model-picker";
 import { RunTrace } from "./run-trace";
 import { McpStatusPanel, useMcpServers } from "./mcp-status-panel";
 import { shouldShowAssistantWaiting } from "./ttft-state";
+import { ConversationConflictContext, ConversationDeletedContext } from "./sync-context";
+import { broadcastTabSync, subscribeTabSync } from "./tab-sync";
 
 const emptyApprovals: Approval[] = [];
+const localRuns = new Map<string, string>();
 
+function runStarted(conversationId: string, runId?: string | null) {
+  if (!runId) return;
+  localRuns.set(conversationId, runId);
+  broadcastTabSync({ conversationId, type: "run_started", runId });
+}
+
+function runFinished(conversationId: string, runId: string) {
+  if (localRuns.get(conversationId) === runId) localRuns.delete(conversationId);
+  broadcastTabSync({ conversationId, type: "run_finished", runId });
+}
 
 export function Workbench({ id, configurationHint }: { id?: string; configurationHint?: string }) {
   return <Shell conversationId={id}>{id ? <SavedConversation key={id} id={id} configurationHint={configurationHint} /> : <NewConversation configurationHint={configurationHint} />}</Shell>;
@@ -48,8 +62,9 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
       modelId: modelId ?? undefined,
       attachmentIds: attachments.map(({ id }) => id),
     }),
-    onSuccess: ({ id }, { onAccepted }) => {
+    onSuccess: ({ id, activeRunId }, { onAccepted }) => {
       onAccepted();
+      runStarted(id, activeRunId);
       void client.invalidateQueries({ queryKey: conversationListKey });
       router.push("/c/" + id);
     },
@@ -65,12 +80,19 @@ function NewConversation({ configurationHint }: { configurationHint?: string }) 
 }
 
 function SavedConversation({ id, configurationHint }: { id: string; configurationHint?: string }) {
+  const onDeleted = useContext(ConversationDeletedContext);
   const query = useQuery({
     queryKey: conversationKey(id),
-    queryFn: () => api<ConversationSnapshot>("/api/conversations/" + id),
+    queryFn: ({ signal }) => api<ConversationSnapshot>("/api/conversations/" + id, "GET", undefined, signal),
     refetchOnMount: "always",
+    refetchOnWindowFocus: false,
     retry: false,
   });
+  const missing = query.error instanceof ApiError && query.error.status === 404;
+  useEffect(() => {
+    if (missing) onDeleted?.(id);
+  }, [id, missing, onDeleted]);
+  if (missing) return null;
   if (query.isError && !query.data) return <p role="alert">{query.error.message}</p>;
   if (!query.data || !query.isFetchedAfterMount) return <p role="status">正在加载会话…</p>;
   return <ConversationChat id={id} snapshot={query.data} configurationHint={configurationHint} />;
@@ -99,6 +121,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const router = useRouter();
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const sendingRef = useRef(false);
+  const sendConflict = useRef(false);
   const catalog = useModelCatalog();
   const mcpServers = useMcpServers();
   const mcpServerNames = useMemo(
@@ -108,6 +131,7 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const switchModel = useMutation({
     mutationFn: (modelId: string) => api<Conversation>("/api/conversations/" + id, "PATCH", { modelId }),
     onSuccess: async (conversation) => {
+      broadcastTabSync({ conversationId: id, type: "conversation_updated" });
       await client.cancelQueries({ queryKey: conversationKey(id) });
       client.setQueryData<ConversationSnapshot>(conversationKey(id), (current) => {
         if (!current || current.conversation.modelId === conversation.modelId) return current;
@@ -141,13 +165,27 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     };
   }, [editDraftKey]);
 
-  const refresh = useCallback(() => {
+  const refreshSnapshot = useCallback(() => {
     void client.invalidateQueries({ queryKey: conversationKey(id) });
-    void client.invalidateQueries({ queryKey: conversationListKey });
   }, [client, id]);
-  const [transport] = useState(() => new ConversationTransport(id, refresh));
+  const refresh = useCallback(() => {
+    refreshSnapshot();
+    void client.invalidateQueries({ queryKey: conversationListKey });
+  }, [client, refreshSnapshot]);
+  const [connectionState, setConnectionState] = useState<ConnectionState>("connected");
+  const [transport] = useState(() => new ConversationTransport(id, (runId) => {
+    runStarted(id, runId);
+    refresh();
+  }, {
+    onConnectionState: setConnectionState,
+    onRunFinished: (runId) => {
+      if (localRuns.get(id) === runId) runFinished(id, runId);
+    },
+  }));
+  const sync = useRef({ controller: new AbortController(), pending: false, running: false, submitting: false });
+  const [recovering, setRecovering] = useState(false);
   const [liveCompaction, setLiveCompaction] = useState<{ runId?: string; event: CompactionEvent }>();
-  const initialRun = useRef(snapshot.activeRun);
+  const initialSnapshot = useRef(snapshot);
   const compact = useCompactLayout();
   const panel = useWorkbench((state) => state.panels[id]);
   const pendingPublish = snapshot.approvals.find(({ kind, status }) => kind === "publish_artifact" && status === "pending");
@@ -179,6 +217,8 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     mutationFn: (input: BranchInput) => api<Conversation>("/api/conversations/" + id + "/branch", "POST", input),
     onSuccess: (conversation) => {
       setEditingMessageId(null);
+      broadcastTabSync({ conversationId: id, type: "conversation_updated" });
+      runStarted(conversation.id, conversation.activeRunId);
       refresh();
       router.push("/c/" + conversation.id);
     },
@@ -207,28 +247,31 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const history = useMemo(() => savedHistory(snapshot), [snapshot]);
   const savedMessageIds = useMemo(() => new Set(history.map(({ id }) => id)), [history]);
   const inheritedAssistantMessageIds = useMemo(() => new Set(snapshot.inheritedAssistantMessageIds), [snapshot.inheritedAssistantMessageIds]);
-  const { messages, error, status, sendMessage, resumeStream, setMessages, clearError } = useChat({
+  const { messages, error, status, sendMessage, resumeStream, setMessages, clearError, stop: stopChat } = useChat({
     id,
     messages: history,
     transport,
-    onFinish: refresh,
+    onError: (error) => { if (error instanceof ChatSendConflict) sendConflict.current = true; },
+    onFinish: ({ isAbort, isError }) => {
+      if (!isAbort && !(isError && sendConflict.current)) refresh();
+    },
     onData: (part) => {
       if (part.type === "data-compaction") {
         const event = part.data as CompactionEvent;
         setLiveCompaction({ runId: transport.runId, event });
-        if (event.status !== "started") void client.invalidateQueries({ queryKey: conversationKey(id) });
+        if (event.status !== "started") refreshSnapshot();
       }
       if (part.type === "data-trace") {
         const { runId } = part.data as RunTraceSummary;
         const filter = { queryKey: runTraceKey(id, runId), type: "active" as const };
         void client.cancelQueries(filter).then(() => client.invalidateQueries(filter));
       }
-      if (part.type === "data-approval") void client.invalidateQueries({ queryKey: conversationKey(id) });
+      if (part.type === "data-approval") refreshSnapshot();
       if (part.type === "data-artifact") {
         const { artifactId } = part.data as { artifactId: string };
         openArtifact(artifactId);
         void client.invalidateQueries({ queryKey: artifactKey(id, artifactId) });
-        void client.invalidateQueries({ queryKey: conversationKey(id) });
+        refreshSnapshot();
       }
     },
     experimental_throttle: 32,
@@ -242,7 +285,6 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
     ? (lastArtifactPart.data as { artifactId: string }).artifactId : undefined;
   const preferredArtifactId = pendingPublish?.artifactId ?? newestArtifact;
   const artifactOpen = panel?.open ?? Boolean(preferredArtifactId);
-  const [opening, setOpening] = useState(Boolean(snapshot.activeRun));
   const viewport = useRef<HTMLDivElement>(null);
   const messagesContent = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
@@ -250,16 +292,15 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   const checkpoint = snapshot.compactionCheckpoints.at(-1);
 
   useEffect(() => {
+    const runId = snapshot.lastRun?.id;
+    if (!snapshot.activeRun && runId && localRuns.get(id) === runId) runFinished(id, runId);
+  }, [id, snapshot.activeRun, snapshot.lastRun?.id]);
+
+  useEffect(() => {
     if (preferredArtifactId && !useWorkbench.getState().panels[id]) {
       setPanel(id, { open: true, artifactId: preferredArtifactId });
     }
   }, [id, preferredArtifactId, setPanel]);
-
-  useEffect(() => {
-    let mounted = true;
-    if (initialRun.current) void resumeStream().finally(() => { if (mounted) setOpening(false); });
-    return () => { mounted = false; transport.disconnect(); };
-  }, [resumeStream, transport]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -278,19 +319,131 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   }, []);
 
   const stop = useMutation({ mutationFn: async () => {
-    const runId = transport.runId ?? snapshot.activeRun?.id;
+    const runId = transport.activeRunId ?? snapshot.activeRun?.id;
     if (runId) await api("/api/conversations/" + id + "/stop", "POST", { runId });
+    return runId;
+  }, onSuccess: (runId) => {
+    if (runId) {
+      runFinished(id, runId);
+      refresh();
+    }
   } });
+  const drainSync = useCallback(async () => {
+    const state = sync.current;
+    const { signal } = state.controller;
+    const canSync = () => !signal.aborted && !state.submitting &&
+      document.visibilityState === "visible" && navigator.onLine;
+    if (!state.pending || state.running || !canSync()) return;
+    state.running = true;
+    try {
+      setRecovering(true);
+      while (state.pending && canSync()) {
+        state.pending = false;
+        const queryKey = conversationKey(id);
+        // An earlier request may have started before the mutation that triggered this sync.
+        await client.cancelQueries({ queryKey, exact: true });
+        if (!canSync()) {
+          state.pending = true;
+          break;
+        }
+        const latest = await client.fetchQuery({
+          queryKey,
+          queryFn: ({ signal }) => api<ConversationSnapshot>("/api/conversations/" + id, "GET", undefined, signal),
+          networkMode: "always",
+          retry: false,
+        }).catch((error: unknown) => {
+          // A newer local stream event may replace this snapshot request.
+          if (isCancelledError(error)) state.pending = true;
+          return null;
+        });
+        if (!canSync()) {
+          state.pending = true;
+          break;
+        }
+        if (!latest || (latest.activeRun && latest.activeRun.id === transport.activeRunId)) continue;
+        transport.disconnect();
+        await stopChat();
+        if (!canSync()) {
+          state.pending = true;
+          break;
+        }
+        clearError();
+        setMessages(savedHistory(latest));
+        if (latest.activeRun) void resumeStream({ body: { snapshot: latest } });
+      }
+    } finally {
+      state.running = false;
+      if (!signal.aborted) setRecovering(false);
+    }
+  }, [clearError, client, id, resumeStream, setMessages, stopChat, transport]);
+  const requestSync = useCallback(() => {
+    sync.current.pending = true;
+    void drainSync();
+  }, [drainSync]);
+  const alignAfterConflict = useCallback(() => {
+    if (sync.current.controller.signal.aborted) return;
+    useWorkbench.getState().setNotice("该会话已在其他标签页更新");
+    requestSync();
+  }, [requestSync]);
+
+  useEffect(() => {
+    const state = { controller: new AbortController(), pending: false, running: false, submitting: false };
+    sync.current = state;
+    const snapshot = initialSnapshot.current;
+    if (snapshot.activeRun) {
+      if (document.visibilityState === "visible") void resumeStream({ body: { snapshot } });
+      else state.pending = true;
+    }
+    const unsubscribe = subscribeTabSync(({ conversationId, type }) => {
+      if (conversationId === id && type !== "conversation_deleted") requestSync();
+    });
+    const onAvailable = () => { void drainSync(); };
+    document.addEventListener("visibilitychange", onAvailable);
+    window.addEventListener("focus", onAvailable);
+    window.addEventListener("online", onAvailable);
+    return () => {
+      state.controller.abort();
+      transport.disconnect();
+      unsubscribe();
+      document.removeEventListener("visibilitychange", onAvailable);
+      window.removeEventListener("focus", onAvailable);
+      window.removeEventListener("online", onAvailable);
+    };
+  }, [drainSync, id, requestSync, resumeStream, transport]);
+
   const retry = useMutation({
     mutationFn: ({ modelId }: { modelId?: string; previousMessageId?: string }) =>
-      api("/api/conversations/" + id + "/retry", "POST", { modelId }),
-    onSuccess: async () => {
+      api<Run>("/api/conversations/" + id + "/retry", "POST", { modelId }),
+    onMutate: () => { sync.current.submitting = true; },
+    onSuccess: async (run) => {
+      runStarted(id, run.id);
+      void client.invalidateQueries({ queryKey: conversationListKey });
+      if (sync.current.controller.signal.aborted) return;
       clearError();
       await resumeStream();
       refresh();
     },
+    onSettled: () => {
+      sync.current.submitting = false;
+      void drainSync();
+    },
   });
-  const busy = opening || status === "submitted" || status === "streaming" || retry.isPending;
+  const busy = status === "submitted" || status === "streaming" || retry.isPending;
+  useEffect(() => {
+    if (busy || !(error instanceof ConnectionRetriesExhausted)) return;
+    const environment = browserConnectionEnvironment();
+    if (!environment) return;
+    const recover = () => {
+      if (!sync.current.running && environment.isOnline()) requestSync();
+    };
+    environment.networkEvents.addEventListener("online", recover);
+    environment.visibilityEvents.addEventListener("visibilitychange", recover);
+    return () => {
+      environment.networkEvents.removeEventListener("online", recover);
+      environment.visibilityEvents.removeEventListener("visibilitychange", recover);
+    };
+  }, [busy, error, requestSync]);
+
   const lastMessage = messages.at(-1);
   // The previous reply remains in the transcript while the retry connects.
   const currentMessage = retry.isPending && lastMessage?.id === retry.variables?.previousMessageId
@@ -332,8 +485,11 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
   }
 
   async function send({ text, attachments, onAccepted }: ComposerSubmission) {
-    if (sendingRef.current) return;
+    if (sendingRef.current || sync.current.running) return;
     sendingRef.current = true;
+    sendConflict.current = false;
+    const state = sync.current;
+    state.submitting = true;
     let messageId: string | undefined;
     let accepted = false;
     try {
@@ -342,19 +498,30 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
       for (const attachment of attachments) parts.push({ type: "data-attachment", data: attachment });
       transport.expectAcceptance(messageId, () => {
         accepted = true;
+        state.submitting = false;
         onAccepted();
+        void drainSync();
       });
       setLiveCompaction(undefined);
       scrollToBottom();
       await sendMessage({ id: messageId, parts }, { body: { modelId: model?.id } });
     } finally {
       sendingRef.current = false;
+      state.submitting = false;
       if (messageId && !accepted) setMessages((messages) => messages.filter(({ id }) => id !== messageId));
+      if (!state.controller.signal.aborted) {
+        if (sendConflict.current) {
+          sendConflict.current = false;
+          useWorkbench.getState().persistComposerDraft(conversationDraftKey(id));
+          alignAfterConflict();
+        } else void drainSync();
+      }
     }
   }
 
   const canExport = snapshot.messages.length > 0;
-  return <Group className="chat-layout" orientation="horizontal">
+  const chatError = error instanceof ChatSendConflict ? undefined : error;
+  return <ConversationConflictContext.Provider value={alignAfterConflict}><Group className="chat-layout" orientation="horizontal">
     <Panel id="conversation" minSize={compact ? 0 : "20rem"}><main className="conversation-chat">
     <header className="chat-heading">
       <div className="chat-heading-title">
@@ -373,6 +540,9 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           onClick={() => setPanel(id, { open: true, artifactId: panel?.artifactId ?? preferredArtifactId })}><PanelRightOpen size={17} />产物</Button>}
       </div>
     </header>
+    {connectionState !== "connected" && <p className="connection-status" aria-live="polite">
+      {connectionState === "offline" ? "网络已断开，恢复后自动续传" : "连接中断，正在重连…"}
+    </p>}
     <div className="chat-viewport" role="region" aria-label="会话消息" ref={viewport} onScroll={(event) => {
       const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
       atBottom.current = scrollHeight - scrollTop - clientHeight < 32;
@@ -414,21 +584,12 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
           <LoaderCircle className="motion-safe:animate-spin" size={16} aria-hidden="true" />
           <span>正在思考…</span>
         </div>}
-        {!busy && (error || snapshot.lastRun?.error || retry.error || stop.error) &&
-          <p role="alert">{error?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message}</p>}
+        {!busy && (chatError || snapshot.lastRun?.error || retry.error || stop.error) &&
+          <p role="alert">{chatError?.message ?? snapshot.lastRun?.error ?? retry.error?.message ?? stop.error?.message}</p>}
         {!busy && (snapshot.lastRun?.status === "failed" || snapshot.lastRun?.status === "stopped") &&
-          <Button disabled={modelBlocked || Boolean(snapshot.activeRun)}
+          <Button disabled={recovering || modelBlocked || Boolean(snapshot.activeRun)}
             onClick={() => retry.mutate({ modelId: model?.id, previousMessageId: lastMessage?.id })}>重试</Button>}
-        {!busy && error && <Button onClick={async () => {
-          clearError();
-          const latest = await client.fetchQuery({
-            queryKey: conversationKey(id), queryFn: () => api<ConversationSnapshot>("/api/conversations/" + id),
-          }).catch(() => null);
-          if (latest) {
-            setMessages(savedHistory(latest));
-            if (latest.activeRun) await resumeStream();
-          }
-        }}>恢复连接</Button>}
+        {!busy && chatError && <Button disabled={recovering} onClick={requestSync}>恢复连接</Button>}
       </div>
     </div>
     <div className="chat-footer">
@@ -437,10 +598,10 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
         <ContextIndicator usage={contextUsage} />
         {compactionNotice && <span className="compaction-notice" role="status">{compactionNotice}</span>}
       </div>
-      <Composer inputRef={composerInput} draftKey={conversationDraftKey(id)} busy={busy} blocked={modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
+      <Composer inputRef={composerInput} draftKey={conversationDraftKey(id)} busy={busy} blocked={recovering || modelBlocked || Boolean(snapshot.activeRun)} send={send} stop={() => stop.mutate()}
         modelPicker={{
           models: catalog.data?.models ?? [], modelId, model, unavailable: modelUnavailable, onChange: switchModel.mutate,
-          disabled: busy || Boolean(snapshot.activeRun) || switchModel.isPending,
+          disabled: busy || recovering || Boolean(snapshot.activeRun) || switchModel.isPending,
         }} />
       {modelUnavailable && <p className="composer-model-warning" role="alert">此会话的模型已不可用，请切换到可用模型后发送或重试。</p>}
       {(switchModel.error || catalog.error) && <p role="alert">{(switchModel.error ?? catalog.error)?.message}</p>}
@@ -453,5 +614,5 @@ function ConversationChat({ id, snapshot, configurationHint }: { id: string; sna
       onQuoted={() => requestAnimationFrame(() => composerAtEnd()?.focus())} /></ErrorBoundary></Panel>}
     {compact && <ErrorBoundary fallbackTitle="产物面板渲染异常" resetKey={panel?.artifactId ?? preferredArtifactId}><ArtifactDrawer open={artifactOpen} conversationId={id} artifacts={snapshot.artifacts}
       approvals={snapshot.approvals} preferredArtifactId={preferredArtifactId} composerAtEnd={composerAtEnd} /></ErrorBoundary>}
-  </Group>;
+  </Group></ConversationConflictContext.Provider>;
 }

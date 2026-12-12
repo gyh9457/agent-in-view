@@ -1,8 +1,27 @@
 import { DefaultChatTransport, type ChatTransport, type UIMessage, type UIMessageChunk } from "ai";
 import { isAttachmentPart, type ConversationSnapshot, type RunEvent } from "@/lib/conversations/contracts";
 import { ApiError } from "./api";
+import { browserConnectionEnvironment, readWithSilenceTimeout, retryConnection, type ConnectionEnvironment, type ConnectionState } from "./connection-recovery";
 
 type Transport = ChatTransport<UIMessage>;
+export class ChatSendConflict extends ApiError {
+  constructor(message: string) { super(409, message); }
+}
+
+type TransportOptions = {
+  silenceTimeoutMs?: number;
+  environment?: ConnectionEnvironment;
+  random?: () => number;
+  onConnectionState?: (state: ConnectionState) => void;
+  onRunFinished?: (runId: string) => void;
+};
+
+type Connection = {
+  signal: AbortSignal;
+  environment?: ConnectionEnvironment;
+  random: () => number;
+  report: (state: ConnectionState) => void;
+};
 
 function chatChunk(chunk: UIMessageChunk): UIMessageChunk {
   // The service replays trace events during recovery but keeps them out of saved assistant messages.
@@ -12,10 +31,34 @@ function chatChunk(chunk: UIMessageChunk): UIMessageChunk {
 export class ConversationTransport implements Transport {
   readonly resumeStreamIsReplay = true;
   private subscription = new AbortController();
+  private connectionGeneration = 0;
+  private connectionState: ConnectionState = "connected";
   private pendingAcceptance?: { messageId: string; accept: () => void };
+  private following?: { runId?: string };
   runId?: string;
 
-  constructor(private id: string, private onRunStarted?: () => void) {}
+  constructor(private id: string, private onRunStarted?: (runId: string) => void, private options: TransportOptions = {}) {}
+
+  get activeRunId() { return this.following?.runId; }
+
+  private report(state: ConnectionState) {
+    if (state === this.connectionState) return;
+    this.connectionState = state;
+    this.options.onConnectionState?.(state);
+  }
+
+  private connection(abortSignal?: AbortSignal): Connection {
+    const generation = ++this.connectionGeneration;
+    const subscription = this.subscription.signal;
+    return {
+      signal: abortSignal ? AbortSignal.any([abortSignal, subscription]) : subscription,
+      environment: this.options.environment ?? browserConnectionEnvironment(),
+      random: this.options.random ?? Math.random,
+      report: (state: ConnectionState) => {
+        if (generation === this.connectionGeneration) this.report(state);
+      },
+    };
+  }
 
   expectAcceptance(messageId: string, accept: () => void) {
     this.pendingAcceptance = { messageId, accept };
@@ -24,12 +67,15 @@ export class ConversationTransport implements Transport {
   private acknowledge(messageId?: string) {
     const pending = this.pendingAcceptance;
     if (pending && pending.messageId === messageId) pending.accept();
-    this.onRunStarted?.();
+    if (this.runId) this.onRunStarted?.(this.runId);
   }
 
   disconnect() {
+    this.connectionGeneration++;
     this.subscription.abort();
     this.subscription = new AbortController();
+    this.following = undefined;
+    this.report("connected");
   }
 
   private transport(signal: AbortSignal) {
@@ -37,6 +83,7 @@ export class ConversationTransport implements Transport {
       api: "/api/conversations/" + this.id + "/chat",
       fetch: async (input, init) => {
         const response = await fetch(input, { ...init, signal });
+        signal.throwIfAborted();
         if (response.ok) {
           this.runId = response.headers.get("X-Run-Id") ?? this.runId;
           return response;
@@ -62,114 +109,131 @@ export class ConversationTransport implements Transport {
   }
 
   async sendMessages(options: Parameters<Transport["sendMessages"]>[0]) {
-    const signal = this.subscription.signal;
+    const connection = this.connection(options.abortSignal);
+    const { signal } = connection;
     const transport = this.transport(signal);
     const messageId = options.messages.at(-1)?.id;
     this.runId = undefined;
     try {
       const stream = await transport.sendMessages(options);
       this.acknowledge(messageId);
-      return this.follow(stream, signal, [], this.runId);
+      return this.follow(stream, connection, [], this.runId);
     } catch (error) {
-      if (!(error instanceof TypeError) || signal.aborted) throw error;
-      if (this.runId) {
+      try {
+        if (error instanceof ApiError && error.status === 409) throw new ChatSendConflict(error.message);
+        if (!(error instanceof TypeError) || signal.aborted) throw error;
+        if (!this.runId) {
+          const snapshot = await this.recoverWhenOnline(connection);
+          if (snapshot.messages.findLast((message) => message.role === "user")?.id !== messageId || !snapshot.lastRun) throw error;
+          this.runId = snapshot.lastRun.id;
+        }
         this.acknowledge(messageId);
-        return this.follow(null, signal, [], this.runId);
+        return this.follow(null, connection, [], this.runId);
+      } catch (recoveryError) {
+        connection.report("connected");
+        throw recoveryError;
       }
-      const snapshot = await this.recoverWhenOnline(signal);
-      if (snapshot.messages.findLast((message) => message.role === "user")?.id !== messageId || !snapshot.lastRun) throw error;
-      this.runId = snapshot.lastRun.id;
-      this.acknowledge(messageId);
-      return this.follow(null, signal, [], this.runId);
     } finally {
       if (this.pendingAcceptance?.messageId === messageId) this.pendingAcceptance = undefined;
     }
   }
 
   async reconnectToStream(options: Parameters<Transport["reconnectToStream"]>[0]) {
-    const signal = options.abortSignal
-      ? AbortSignal.any([options.abortSignal, this.subscription.signal])
-      : this.subscription.signal;
-    const snapshot = await this.recoverWhenOnline(signal);
-    this.runId = snapshot.lastRun?.id;
-    if (snapshot.activeRun) return this.follow(null, signal, snapshot.prefix, snapshot.activeRun.id, snapshot.lastSeq);
-    return snapshot.lastRun ? this.follow(null, signal, [], snapshot.lastRun.id, 0) : null;
-  }
-
-  private async recoverWhenOnline(signal: AbortSignal): Promise<ConversationSnapshot> {
-    for (let retry = 0; ; retry++) {
-      try {
-        const response = await fetch("/api/conversations/" + this.id, { signal });
-        if (!response.ok) {
-          const problem = await response.json().catch(() => null);
-          throw new ApiError(response.status, problem?.error ?? "无法恢复会话。");
-        }
-        return await response.json();
-      } catch (error) {
-        if (signal.aborted || !(error instanceof TypeError) || retry === 60) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 750));
-      }
+    const connection = this.connection(options.abortSignal);
+    try {
+      const body = options.body as { snapshot?: ConversationSnapshot } | undefined;
+      const snapshot = body?.snapshot ?? await this.recoverWhenOnline(connection);
+      connection.signal.throwIfAborted();
+      this.runId = snapshot.activeRun?.id ?? snapshot.lastRun?.id;
+      if (snapshot.activeRun) return this.follow(null, connection, snapshot.prefix, snapshot.activeRun.id, snapshot.lastSeq);
+      if (snapshot.lastRun) return this.follow(null, connection, [], snapshot.lastRun.id);
+      connection.report("connected");
+      return null;
+    } catch (error) {
+      connection.report("connected");
+      throw error;
     }
   }
 
+  private recoverWhenOnline({ signal, environment, report, random }: Connection): Promise<ConversationSnapshot> {
+    return retryConnection(signal, environment, report, random, async (attemptSignal) => {
+      const response = await fetch("/api/conversations/" + this.id, { signal: attemptSignal });
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null);
+        throw new ApiError(response.status, problem?.error ?? "无法恢复会话。");
+      }
+      return response.json();
+    });
+  }
+
   private follow(
-    initial: ReadableStream<UIMessageChunk> | null, signal: AbortSignal, prefix: RunEvent[],
+    initial: ReadableStream<UIMessageChunk> | null, { signal, environment, report, random }: Connection, prefix: RunEvent[],
     initialRunId?: string, initialCursor = 0,
   ) {
-    const transport = this.transport(signal);
+    const openTransport = (attemptSignal: AbortSignal) => this.transport(attemptSignal);
     const chatId = this.id;
-    let reader: ReadableStreamDefaultReader<UIMessageChunk> | undefined;
-    let cancelled = false;
+    const silenceTimeoutMs = this.options.silenceTimeoutMs ?? 35_000;
+    const cancellation = new AbortController();
+    const streamSignal = AbortSignal.any([signal, cancellation.signal]);
+    const following = { runId: initialRunId };
+    this.following = following;
     return new ReadableStream<UIMessageChunk>({
-      async start(controller) {
+      start: async (controller) => {
         let runId = initialRunId;
         let cursor = initialCursor;
-        let connection = initial;
-        let retries = 0;
         try {
           for (const { chunk } of prefix) controller.enqueue(chatChunk(chunk));
-          while (!signal.aborted && !cancelled) {
-            try {
-              connection ??= await transport.reconnectToStream({ chatId, body: { runId, afterSeq: cursor } });
-              if (!connection) break;
-              reader = connection.getReader();
-              let finished = false;
-              try {
-                while (!signal.aborted && !cancelled) {
-                  const { value, done } = await reader.read();
-                  if (done) break;
-                  if (value.type !== "data-run-event") continue;
-                  const { runId: eventRunId, seq, chunk } = value.data as RunEvent;
-                  if (seq <= cursor) continue;
-                  runId = eventRunId;
-                  cursor = seq;
-                  retries = 0;
-                  controller.enqueue(chatChunk(chunk));
-                  if (chunk.type === "finish") { finished = true; break; }
-                }
-              } finally {
-                await reader.cancel().catch(() => {});
-                reader.releaseLock();
-                reader = undefined;
-                connection = null;
-              }
-              if (finished) break;
-            } catch (error) {
-              if (signal.aborted || cancelled) break;
-              if (!runId || (error instanceof ApiError && error.status >= 400 && error.status < 500)) throw error;
-            }
-            if (!runId) throw new Error("连接中断，请重新打开会话。");
-            if (++retries > 60) throw new Error("连接中断，请重新打开会话以续传。");
-            await new Promise((resolve) => setTimeout(resolve, 750));
+          if (initial && environment?.isOnline() === false) {
+            void initial.cancel().catch(() => {});
+            initial = null;
           }
-          if (!cancelled) controller.close();
+          await retryConnection(streamSignal, environment, report, random, async (attemptSignal, received) => {
+            const connection = initial ?? await openTransport(attemptSignal).reconnectToStream({ chatId, body: { runId, afterSeq: cursor } });
+            initial = null;
+            if (!connection) return;
+            const reader = connection.getReader();
+            try {
+              for (;;) {
+                const { value, done } = await readWithSilenceTimeout(reader, attemptSignal, silenceTimeoutMs);
+                attemptSignal.throwIfAborted();
+                if (done) throw new Error("连接中断，请重新打开会话。");
+                if (value.type === "data-heartbeat") {
+                  received();
+                  continue;
+                }
+                if (value.type !== "data-run-event") continue;
+                const { runId: eventRunId, seq, chunk } = value.data as RunEvent;
+                if (seq <= cursor) {
+                  report("connected");
+                  continue;
+                }
+                received();
+                runId = eventRunId;
+                cursor = seq;
+                controller.enqueue(chatChunk(chunk));
+                if (chunk.type === "finish") {
+                  this.options.onRunFinished?.(eventRunId);
+                  return;
+                }
+              }
+            } finally {
+              void reader.cancel().catch(() => {});
+              reader.releaseLock();
+            }
+          }, () => Boolean(runId));
+          if (!cancellation.signal.aborted) controller.close();
         } catch (error) {
-          if (!cancelled) controller.error(error);
+          if (cancellation.signal.aborted) return;
+          if (signal.aborted) controller.close();
+          else controller.error(error);
+        } finally {
+          if (this.following === following) this.following = undefined;
+          void initial?.cancel().catch(() => {});
+          report("connected");
         }
       },
-      async cancel() {
-        cancelled = true;
-        await reader?.cancel().catch(() => {});
+      cancel() {
+        cancellation.abort();
       },
     });
   }

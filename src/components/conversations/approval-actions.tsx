@@ -1,15 +1,18 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { approvalFingerprint, type Approval, type ApprovalResult, type ArtifactVersion } from "@/lib/conversations/contracts";
-import { api, artifactKey, conversationKey, libraryKey } from "./api";
+import { api, ApiError, artifactKey, conversationKey, libraryKey } from "./api";
+import { ConversationConflictContext } from "./sync-context";
+import { broadcastTabSync } from "./tab-sync";
 
 export function ApprovalActions({ approval, reviewed, disabled }: {
   approval: Approval; reviewed?: ArtifactVersion; disabled?: boolean;
 }) {
   const client = useQueryClient();
+  const alignAfterConflict = useContext(ConversationConflictContext);
   const keys = useRef(new Map<string, string>());
   const submitting = useRef(false);
   const mutation = useMutation({
@@ -24,11 +27,15 @@ export function ApprovalActions({ approval, reviewed, disabled }: {
         "POST", { decision, version, contentHash, idempotencyKey },
       );
     },
-    onSettled: async () => {
+    onSuccess: () => broadcastTabSync({
+      type: "approval_decided", conversationId: approval.conversationId, runId: approval.runId ?? undefined,
+    }),
+    onSettled: async (_, error) => {
       const tasks = [
-        client.invalidateQueries({ queryKey: conversationKey(approval.conversationId) }),
         client.invalidateQueries({ queryKey: libraryKey }),
       ];
+      if (error instanceof ApiError && error.status === 409 && alignAfterConflict) alignAfterConflict();
+      else tasks.push(client.invalidateQueries({ queryKey: conversationKey(approval.conversationId) }));
       if (approval.artifactId) tasks.push(client.invalidateQueries({
         queryKey: artifactKey(approval.conversationId, approval.artifactId),
       }));

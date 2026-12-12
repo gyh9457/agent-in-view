@@ -679,6 +679,31 @@ input:focus {
   white-space: nowrap;
 }
 
+.workspace-notice {
+  position: absolute;
+  z-index: 10;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.5rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.875rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+.connection-status {
+  padding: 0.4rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
 .chat-viewport {
   flex: 1;
   overflow-y: auto;

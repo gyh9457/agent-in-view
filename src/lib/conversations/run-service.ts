@@ -228,10 +228,12 @@ export class RunService {
     for (const listener of state.listeners) listener();
   }
 
-  private wait(state: ActiveRun, signal: AbortSignal) {
+  private wait(state: ActiveRun, signal: AbortSignal, heartbeat?: { interval: number; send: () => void }) {
     if (signal.aborted) return Promise.resolve();
     return new Promise<void>((resolve) => {
+      const timer = heartbeat && setInterval(heartbeat.send, heartbeat.interval);
       const wake = () => {
+        if (timer !== undefined) clearInterval(timer);
         state.listeners.delete(wake);
         signal.removeEventListener("abort", wake);
         resolve();
@@ -296,6 +298,9 @@ export class RunService {
     const disconnect = () => subscription.abort();
     signal.addEventListener("abort", disconnect, { once: true });
     if (signal.aborted) disconnect();
+    const configuredInterval = Number(process.env.AGENT_IN_VIEW_SSE_HEARTBEAT_MS);
+    const interval = Number.isInteger(configuredInterval) && configuredInterval > 0 && configuredInterval <= 2_147_483_647
+      ? configuredInterval : 15_000;
     const messageStream = createUIMessageStream({
       execute: async ({ writer }) => {
         let cursor = afterSeq;
@@ -307,7 +312,16 @@ export class RunService {
             }
             const state = this.active.get(runId);
             if (!state) break;
-            await this.wait(state, subscription.signal);
+            await this.wait(state, subscription.signal, {
+              interval,
+              send: () => {
+                try {
+                  writer.write({ type: "data-heartbeat", data: { ts: Date.now() } });
+                } catch {
+                  disconnect();
+                }
+              },
+            });
           }
         } finally {
           signal.removeEventListener("abort", disconnect);
