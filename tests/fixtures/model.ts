@@ -1,3 +1,10 @@
+/**
+ * Deterministic test model triggers:
+ * - Streaming & TTFT: `slow*` (1.8s delay; `slow reconnect`/`slow assistant branch` 2.5s), `ttft wait`, `ttft retry`, `stream reasoning`, `long transcript`
+ * - Artifacts & approvals: `publish plan`, `publish artifact <id>`, `update artifact <id>`, `slow artifact input`, `large artifact`, `fail after artifact`, `delete item <id>`, `search library <q>`
+ * - MCP tools: `mcp lookup <q>`, `mcp large`, `mcp streaming payload`, `mcp fail <mode>`, `mcp crash`, `mcp write <args>`
+ * - Compaction & inspection: `slow/fail/truncated/empty compaction`, `inspect context`, `inspect attachments`, `inspect tool history`, `simulate no vision`
+ */
 import { createHash } from "node:crypto";
 import { APICallError } from "ai";
 import { MockLanguageModelV3 } from "ai/test";

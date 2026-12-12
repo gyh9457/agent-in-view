@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { UIMessage } from "ai";
-import type { Approval } from "../src/lib/conversations/contracts";
 import {
   collectPendingApprovals,
   collectToolStatuses,
@@ -11,35 +10,13 @@ import {
   isCommandPaletteShortcut,
   isEscapeStopShortcut,
 } from "../src/components/conversations/keyboard-shortcuts";
+import { makeApproval, mcpToolName } from "./fixtures/factories";
 
 function emptyLiveState(overrides: Partial<ConversationLiveState> = {}): ConversationLiveState {
   return {
     busy: false,
     tools: new Map(),
     pendingApprovalIds: new Map(),
-    ...overrides,
-  };
-}
-
-function makeApproval(overrides: Partial<Approval>): Approval {
-  return {
-    id: "app-1",
-    conversationId: "conv-1",
-    runId: "run-1",
-    kind: "tool_action",
-    status: "pending",
-    artifactId: null,
-    targetVersion: null,
-    toolCallId: "call-1",
-    toolName: "deleteLibraryItem",
-    toolServerId: null,
-    toolServerName: null,
-    toolDisplayName: null,
-    toolInput: null,
-    libraryItemId: "lib-1",
-    libraryItemTitle: "架构文档",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    decidedAt: null,
     ...overrides,
   };
 }
@@ -60,7 +37,7 @@ describe("live announcements", () => {
       id: "m1",
       role: "assistant",
       parts: [{
-        type: "tool-mcp__fs__read_file",
+        type: `tool-${mcpToolName("fs", "read_file")}`,
         toolCallId: "call-1",
         state: "input-available",
         input: { path: "README.md" },
@@ -70,7 +47,7 @@ describe("live announcements", () => {
       id: "m1",
       role: "assistant",
       parts: [{
-        type: "tool-mcp__fs__read_file",
+        type: `tool-${mcpToolName("fs", "read_file")}`,
         toolCallId: "call-1",
         state: "output-available",
         input: { path: "README.md" },
