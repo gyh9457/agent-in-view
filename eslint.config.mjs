@@ -32,6 +32,22 @@ export default defineConfig([
         }, {
           group: ["@/lib/mcp/config", "@/lib/mcp/client-manager", "@/lib/mcp/run-tools", "node:*"],
           message: "Client components must only import client-safe modules (e.g. @/lib/mcp/contracts or @/lib/mcp/presentation).",
+        }, {
+          group: [
+            "@/lib/conversations/*-store",
+            "@/lib/conversations/store",
+            "@/lib/conversations/connection",
+            "@/lib/conversations/schema",
+            "@/lib/conversations/runtime",
+            "@/lib/conversations/run-service",
+            "@/lib/conversations/model",
+            "@/lib/conversations/model-profiles",
+            "@/lib/conversations/tools",
+            "@/lib/conversations/compaction",
+            "@/lib/conversations/http",
+            "@/lib/conversations/attachment-context",
+          ],
+          message: "Client components must only import client-safe conversation modules (e.g. @/lib/conversations/contracts or @/lib/conversations/attachment-rules).",
         }],
       }],
     },
